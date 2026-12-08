@@ -1,8 +1,32 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { X, Save, Bot, Key, Globe, Sparkles, PauseCircle, Wrench, Box, Copy, Check, LayoutTemplate, RefreshCw, Info, Download, Sidebar, Keyboard, MousePointerClick, AlertTriangle, Package, Zap, Menu } from 'lucide-react';
-import { AIConfig, LinkItem, Category, SiteSettings } from '../types';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  X,
+  Save,
+  Bot,
+  Key,
+  Globe,
+  Sparkles,
+  PauseCircle,
+  Wrench,
+  Copy,
+  Check,
+  LayoutTemplate,
+  RefreshCw,
+  Download,
+  Sidebar,
+  Keyboard,
+  Package,
+  Zap,
+  Eye,
+  EyeOff,
+  AlertCircle,
+} from 'lucide-react';
+import { AIConfig, LinkItem, SiteSettings } from '../types';
 import { generateLinkDescription } from '../services/geminiService';
-import JSZip from 'jszip';
+import { generateExtensionFiles } from '../services/extensionGenerator';
+import { downloadTextFile } from '../services/exportService';
+import { DEFAULT_SITE_SETTINGS } from '../shared/constants';
+import { escapeHtml } from '../shared/url';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -11,152 +35,147 @@ interface SettingsModalProps {
   siteSettings: SiteSettings;
   onSave: (config: AIConfig, siteSettings: SiteSettings) => void;
   links: LinkItem[];
-  categories: Category[];
   onUpdateLinks: (links: LinkItem[]) => void;
-  authToken: string | null;
+  onNotify?: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
 const getRandomColor = () => {
-    const h = Math.floor(Math.random() * 360);
-    const s = 70 + Math.random() * 20;
-    const l = 45 + Math.random() * 15;
-    return `hsl(${h}, ${s}%, ${l}%)`;
+  const h = Math.floor(Math.random() * 360);
+  const s = 70 + Math.random() * 20;
+  const l = 45 + Math.random() * 15;
+  return `hsl(${h}, ${s}%, ${l}%)`;
+};
+
+const utf8ToBase64 = (input: string): string => {
+  const bytes = new TextEncoder().encode(input);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
 };
 
 const generateSvgIcon = (text: string, color1: string, color2: string) => {
-    let char = '';
-    if (text && text.length > 0) {
-        char = text.charAt(0);
-        if (/^[a-zA-Z]$/.test(char)) {
-            char = '云';
-        }
-    } else {
-        char = '云';
-    }
-    
-    const gradientId = 'g_' + Math.random().toString(36).substr(2, 9);
+  let char = '云';
+  if (text && text.trim().length > 0) {
+    const first = text.trim().charAt(0);
+    char = /^[a-zA-Z]$/.test(first) ? first.toUpperCase() : first;
+  }
 
-    const svg = `
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-        <defs>
-            <linearGradient id="${gradientId}" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stop-color="${color1}"/>
-                <stop offset="100%" stop-color="${color2}"/>
-            </linearGradient>
-        </defs>
-        <rect width="100%" height="100%" fill="url(#${gradientId})" rx="16"/>
-        <text x="50%" y="50%" dy=".35em" fill="white" font-family="Arial, sans-serif" font-weight="bold" font-size="32" text-anchor="middle">${char}</text>
-    </svg>`.trim();
+  const gradientId = `g_${Math.random().toString(36).slice(2, 11)}`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="${gradientId}" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="${color1}"/>
+      <stop offset="100%" stop-color="${color2}"/>
+    </linearGradient>
+  </defs>
+  <rect width="100%" height="100%" fill="url(#${gradientId})" rx="16"/>
+  <text x="50%" y="50%" dy=".35em" fill="white" font-family="Arial, sans-serif" font-weight="bold" font-size="32" text-anchor="middle">${escapeHtml(char)}</text>
+</svg>`;
 
-    try {
-        const encoded = window.btoa(unescape(encodeURIComponent(svg)));
-        return `data:image/svg+xml;base64,${encoded}`;
-    } catch (e) {
-        console.error("SVG Icon Generation Failed", e);
-        return '';
-    }
+  try {
+    return `data:image/svg+xml;base64,${utf8ToBase64(svg)}`;
+  } catch {
+    return '';
+  }
 };
 
-const SettingsModal: React.FC<SettingsModalProps> = ({ 
-    isOpen, onClose, config, siteSettings, onSave, links, categories, onUpdateLinks, authToken 
+const SettingsModal: React.FC<SettingsModalProps> = ({
+  isOpen,
+  onClose,
+  config,
+  siteSettings,
+  onSave,
+  links,
+  onUpdateLinks,
+  onNotify,
 }) => {
   const [activeTab, setActiveTab] = useState<'site' | 'ai' | 'tools'>('site');
   const [localConfig, setLocalConfig] = useState<AIConfig>(config);
-  
   const [localSiteSettings, setLocalSiteSettings] = useState<SiteSettings>(() => ({
-      title: siteSettings?.title || 'CloudNav - 我的导航',
-      navTitle: siteSettings?.navTitle || 'CloudNav',
-      favicon: siteSettings?.favicon || '',
-      cardStyle: siteSettings?.cardStyle || 'detailed',
-      passwordExpiryDays: siteSettings?.passwordExpiryDays ?? 7
+    ...DEFAULT_SITE_SETTINGS,
+    ...siteSettings,
+    passwordExpiryDays: siteSettings?.passwordExpiryDays ?? 7,
   }));
-  
+
   const [generatedIcons, setGeneratedIcons] = useState<string[]>([]);
-  
   const [isProcessing, setIsProcessing] = useState(false);
-  const [progress, setProgress] = useState({ current: 0, total: 0 });
+  const [progress, setProgress] = useState({ current: 0, total: 0, succeeded: 0, failed: 0 });
+  const [bulkConfirming, setBulkConfirming] = useState(false);
+  const [bulkMessage, setBulkMessage] = useState('');
   const shouldStopRef = useRef(false);
 
-  const [password, setPassword] = useState('');
+  // 扩展配置密码不再从 localStorage 读取明文，由用户按需输入并仅保存在当前弹窗内存
+  const [extPassword, setExtPassword] = useState('');
+  const [showExtPassword, setShowExtPassword] = useState(false);
   const [domain, setDomain] = useState('');
   const [browserType, setBrowserType] = useState<'chrome' | 'firefox'>('chrome');
   const [isZipping, setIsZipping] = useState(false);
-  
-  const [copiedStates, setCopiedStates] = useState<{[key: string]: boolean}>({});
+  const [copiedStates, setCopiedStates] = useState<Record<string, boolean>>({});
 
   const updateGeneratedIcons = (text: string) => {
-      const newIcons: string[] = [];
-      for (let i = 0; i < 6; i++) {
-          const c1 = getRandomColor();
-          const h2 = (parseInt(c1.split(',')[0].split('(')[1]) + 30 + Math.random() * 30) % 360;
-          const c2 = `hsl(${h2}, 70%, 50%)`;
-          newIcons.push(generateSvgIcon(text, c1, c2));
-      }
-      setGeneratedIcons(newIcons);
+    const newIcons: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const c1 = getRandomColor();
+      const h2 = (parseInt(c1.split(',')[0].split('(')[1], 10) + 30 + Math.random() * 30) % 360;
+      const c2 = `hsl(${h2}, 70%, 50%)`;
+      newIcons.push(generateSvgIcon(text, c1, c2));
+    }
+    setGeneratedIcons(newIcons);
   };
 
   useEffect(() => {
-    if (isOpen) {
-      setLocalConfig(config);
-      const safeSettings = {
-          title: siteSettings?.title || 'CloudNav - 我的导航',
-          navTitle: siteSettings?.navTitle || 'CloudNav',
-          favicon: siteSettings?.favicon || '',
-          cardStyle: siteSettings?.cardStyle || 'detailed'
-      };
-      setLocalSiteSettings(safeSettings);
-      if (generatedIcons.length === 0) {
-          updateGeneratedIcons(safeSettings.navTitle);
-      }
-
-      setIsProcessing(false);
-      setIsZipping(false);
-      setProgress({ current: 0, total: 0 });
-      shouldStopRef.current = false;
-      setDomain(window.location.origin);
-      const storedToken = localStorage.getItem('cloudnav_auth_token');
-      if (storedToken) setPassword(storedToken);
+    if (!isOpen) return;
+    setLocalConfig(config);
+    const safeSettings: SiteSettings = {
+      title: siteSettings?.title || DEFAULT_SITE_SETTINGS.title,
+      navTitle: siteSettings?.navTitle || DEFAULT_SITE_SETTINGS.navTitle,
+      favicon: siteSettings?.favicon || '',
+      cardStyle: siteSettings?.cardStyle || 'detailed',
+      // 保留 passwordExpiryDays（含 0 表示永不过期）
+      passwordExpiryDays: siteSettings?.passwordExpiryDays ?? 7,
+    };
+    setLocalSiteSettings(safeSettings);
+    if (generatedIcons.length === 0) {
+      updateGeneratedIcons(safeSettings.navTitle);
     }
+
+    setIsProcessing(false);
+    setIsZipping(false);
+    setBulkConfirming(false);
+    setBulkMessage('');
+    setProgress({ current: 0, total: 0, succeeded: 0, failed: 0 });
+    shouldStopRef.current = false;
+    setDomain(window.location.origin);
   }, [isOpen, config, siteSettings]);
 
-  const handleChange = (key: keyof AIConfig, value: string) => {
-    setLocalConfig(prev => ({ ...prev, [key]: value }));
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isProcessing) onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, isProcessing, onClose]);
+
+  const extensionFiles = useMemo(
+    () =>
+      generateExtensionFiles({
+        navTitle: localSiteSettings.navTitle,
+        domain,
+        password: extPassword,
+        browserType,
+      }),
+    [localSiteSettings.navTitle, domain, extPassword, browserType]
+  );
+
+  const handleChange = <K extends keyof AIConfig>(key: K, value: AIConfig[K]) => {
+    setLocalConfig((prev) => ({ ...prev, [key]: value }));
   };
 
-  const handleSiteChange = async (key: keyof SiteSettings, value: any) => {
-    setLocalSiteSettings(prev => {
-        const next = { ...prev, [key]: value };
-        
-        // 如果是身份验证过期天数修改，立即保存到 KV 空间
-        if (key === 'passwordExpiryDays' && authToken) {
-            saveWebsiteConfigToKV(next);
-        }
-        
-        return next;
-    });
-  };
-
-  // 保存网站配置到 KV 空间
-  const saveWebsiteConfigToKV = async (siteSettings: SiteSettings) => {
-    try {
-        const response = await fetch('/api/storage', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'x-auth-password': authToken || ''
-            },
-            body: JSON.stringify({
-                saveConfig: 'website',
-                config: siteSettings
-            })
-        });
-        
-        if (!response.ok) {
-            console.error('Failed to save website config to KV:', response.statusText);
-        }
-    } catch (error) {
-        console.error('Error saving website config to KV:', error);
-    }
+  const handleSiteChange = <K extends keyof SiteSettings>(key: K, value: SiteSettings[K]) => {
+    setLocalSiteSettings((prev) => ({ ...prev, [key]: value }));
   };
 
   const handleSave = () => {
@@ -164,858 +183,204 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     onClose();
   };
 
-  const handleBulkGenerate = async () => {
+  const missingLinksCount = useMemo(
+    () => links.filter((l) => !l.description?.trim()).length,
+    [links]
+  );
+
+  const startBulkGenerate = async () => {
+    setBulkConfirming(false);
+    setBulkMessage('');
+
     if (!localConfig.apiKey) {
-        alert("请先配置并保存 API Key");
-        return;
+      setBulkMessage('请先填写 API Key');
+      return;
     }
 
-    const missingLinks = links.filter(l => !l.description);
+    const missingLinks = links.filter((l) => !l.description?.trim());
     if (missingLinks.length === 0) {
-        alert("所有链接都已有描述！");
-        return;
+      setBulkMessage('所有链接都已有描述！');
+      return;
     }
-
-    if (!confirm(`发现 ${missingLinks.length} 个链接缺少描述，确定要使用 AI 自动生成吗？这可能需要一些时间。`)) return;
 
     setIsProcessing(true);
     shouldStopRef.current = false;
-    setProgress({ current: 0, total: missingLinks.length });
-    
-    let currentLinks = [...links];
+    setProgress({ current: 0, total: missingLinks.length, succeeded: 0, failed: 0 });
+
+    const updatedMap = new Map<string, string>();
+    let succeeded = 0;
+    let failed = 0;
 
     for (let i = 0; i < missingLinks.length; i++) {
-        if (shouldStopRef.current) break;
+      if (shouldStopRef.current) break;
 
-        const link = missingLinks[i];
-        try {
-            const desc = await generateLinkDescription(link.title, link.url, localConfig);
-            currentLinks = currentLinks.map(l => l.id === link.id ? { ...l, description: desc } : l);
-            onUpdateLinks(currentLinks);
-            setProgress({ current: i + 1, total: missingLinks.length });
-        } catch (e) {
-            console.error(`Failed to generate for ${link.title}`, e);
-        }
+      const link = missingLinks[i];
+      const res = await generateLinkDescription(link.title, link.url, localConfig);
+      if (shouldStopRef.current) break;
+
+      if (res.ok && res.text) {
+        updatedMap.set(link.id, res.text);
+        succeeded++;
+      } else {
+        // 失败时绝不把错误文案写入书签描述
+        failed++;
+      }
+
+      setProgress({
+        current: i + 1,
+        total: missingLinks.length,
+        succeeded,
+        failed,
+      });
+    }
+
+    // 批量处理结束后一次性持久化更新，避免每条触发一次全量 KV 写入
+    if (updatedMap.size > 0) {
+      const nextLinks = links.map((l) =>
+        updatedMap.has(l.id) ? { ...l, description: updatedMap.get(l.id) } : l
+      );
+      onUpdateLinks(nextLinks);
     }
 
     setIsProcessing(false);
+    setBulkMessage(
+      `补全完成：成功 ${succeeded} 条${failed > 0 ? `，失败 ${failed} 条` : ''}`
+    );
   };
 
   const handleCopy = (text: string, key: string) => {
-      navigator.clipboard.writeText(text);
-      setCopiedStates(prev => ({ ...prev, [key]: true }));
-      setTimeout(() => {
-          setCopiedStates(prev => ({ ...prev, [key]: false }));
-      }, 2000);
-  };
-
-  const handleDownloadFile = (filename: string, content: string) => {
-      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-  };
-
-  const getManifestJson = () => {
-    const json: any = {
-        manifest_version: 3,
-        name: (localSiteSettings.navTitle || "CloudNav") + " Pro",
-        version: "7.6",
-        minimum_chrome_version: "116",
-        description: "CloudNav - 极速侧边栏与智能收藏",
-        permissions: ["activeTab", "scripting", "sidePanel", "storage", "favicon", "contextMenus", "notifications", "tabs"],
-        background: {
-            service_worker: "background.js"
-        },
-        action: {
-            default_title: "打开侧边栏 (Ctrl+Shift+E)"
-        },
-        side_panel: {
-            default_path: "sidebar.html"
-        },
-        icons: {
-            "128": "icon.png"
-        },
-        commands: {
-          "_execute_action": {
-            "suggested_key": {
-              "default": "Ctrl+Shift+E",
-              "mac": "Command+Shift+E"
-            },
-            "description": "打开/关闭 CloudNav 侧边栏"
-          }
-        }
-    };
-    
-    if (browserType === 'firefox') {
-        json.browser_specific_settings = {
-            gecko: {
-                id: "cloudnav@example.com",
-                strict_min_version: "109.0"
-            }
-        };
-    }
-    
-    return JSON.stringify(json, null, 2);
-  };
-
-  const extBackgroundJs = `// background.js - CloudNav Assistant v7.6
-const CONFIG = {
-  apiBase: "${domain}",
-  password: "${password}"
-};
-
-let linkCache = [];
-let categoryCache = [];
-
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch(() => {});
-  refreshCache().then(buildMenus);
-});
-
-chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && changes.cloudnav_data) {
-        refreshCache().then(buildMenus);
-    }
-});
-
-async function refreshCache() {
-    const data = await chrome.storage.local.get('cloudnav_data');
-    if (data && data.cloudnav_data) {
-        linkCache = data.cloudnav_data.links || [];
-        categoryCache = data.cloudnav_data.categories || [];
-    }
-    return;
-}
-
-const windowPorts = {};
-
-chrome.runtime.onConnect.addListener((port) => {
-  if (port.name !== 'cloudnav_sidebar') return;
-  port.onMessage.addListener((msg) => {
-    if (msg.type === 'init' && msg.windowId) {
-      windowPorts[msg.windowId] = port;
-      port.onDisconnect.addListener(() => {
-        if (windowPorts[msg.windowId] === port) {
-          delete windowPorts[msg.windowId];
-        }
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopiedStates((prev) => ({ ...prev, [key]: true }));
+        setTimeout(() => {
+          setCopiedStates((prev) => ({ ...prev, [key]: false }));
+        }, 2000);
+      })
+      .catch(() => {
+        onNotify?.('复制失败，请手动复制', 'error');
       });
-    }
-  });
-});
-
-chrome.action.onClicked.addListener(async (tab) => {
-    const windowId = tab.windowId;
-    const existingPort = windowPorts[windowId];
-
-    if (existingPort) {
-        try {
-            existingPort.postMessage({ action: 'close_panel' });
-        } catch (e) {
-            delete windowPorts[windowId];
-            chrome.sidePanel.open({ windowId });
-        }
-    } else {
-        try {
-            await chrome.sidePanel.open({ windowId: windowId });
-        } catch (e) {
-            console.error('Failed to open sidebar', e);
-        }
-    }
-});
-
-function buildMenus() {
-    chrome.contextMenus.removeAll(() => {
-        chrome.contextMenus.create({
-            id: "cloudnav_root",
-            title: "⚡ 保存到 CloudNav",
-            contexts: ["page", "link", "action"]
-        });
-
-        if (categoryCache.length > 0) {
-            const parents = categoryCache.filter(c => !c.parentId);
-            parents.forEach(cat => {
-                const subCats = categoryCache.filter(c => c.parentId === cat.id);
-                
-                if (subCats.length > 0) {
-                    // 有二级分类，创建父级菜单
-                    chrome.contextMenus.create({
-                        id: \`parent_\${cat.id}\`,
-                        parentId: "cloudnav_root",
-                        title: cat.name,
-                        contexts: ["page", "link", "action"]
-                    });
-
-                    // 在父级菜单下添加“保存到 [当前分类]”选项
-                    chrome.contextMenus.create({
-                        id: \`save_to_\${cat.id}\`,
-                        parentId: \`parent_\${cat.id}\`,
-                        title: \`保存到 \${cat.name}\`,
-                        contexts: ["page", "link", "action"]
-                    });
-
-                    // 添加分隔符
-                    chrome.contextMenus.create({
-                        id: \`sep_\${cat.id}\`,
-                        parentId: \`parent_\${cat.id}\`,
-                        type: "separator",
-                        contexts: ["page", "link", "action"]
-                    });
-
-                    // 添加二级分类
-                    subCats.forEach(sub => {
-                        chrome.contextMenus.create({
-                            id: \`save_to_\${sub.id}\`,
-                            parentId: \`parent_\${cat.id}\`,
-                            title: sub.name,
-                            contexts: ["page", "link", "action"]
-                        });
-                    });
-                } else {
-                    // 没有二级分类，直接显示
-                    chrome.contextMenus.create({
-                        id: \`save_to_\${cat.id}\`,
-                        parentId: "cloudnav_root",
-                        title: cat.name,
-                        contexts: ["page", "link", "action"]
-                    });
-                }
-            });
-        } else {
-            chrome.contextMenus.create({
-                id: "save_to_common",
-                parentId: "cloudnav_root",
-                title: "默认分类",
-                contexts: ["page", "link", "action"]
-            });
-        }
-    });
-}
-
-function updateMenuTitle(url) {
-    if (!url) return;
-    const cleanUrl = url.replace(/\\/$/, '').toLowerCase();
-    const exists = linkCache.some(l => l.url && l.url.replace(/\\/$/, '').toLowerCase() === cleanUrl);
-    const newTitle = exists ? "⚠️ 已存在 - 保存到 CloudNav" : "⚡ 保存到 CloudNav";
-    chrome.contextMenus.update("cloudnav_root", { title: newTitle }, () => {
-        if (chrome.runtime.lastError) { }
-    });
-}
-
-chrome.tabs.onActivated.addListener(async (activeInfo) => {
-   try {
-       const tab = await chrome.tabs.get(activeInfo.tabId);
-       if (tab && tab.url) updateMenuTitle(tab.url);
-   } catch(e){}
-});
-
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-   if (changeInfo.status === 'complete' && tab.active && tab.url) {
-       updateMenuTitle(tab.url);
-   }
-});
-
-chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-    if (String(info.menuItemId).startsWith("save_to_")) {
-        const catId = String(info.menuItemId).replace("save_to_", "");
-        const title = tab.title;
-        const url = info.linkUrl || tab.url;
-        const cleanUrl = url.replace(/\\/$/, '').toLowerCase();
-        const exists = linkCache.some(l => l.url.replace(/\\/$/, '').toLowerCase() === cleanUrl);
-        saveLink(title, url, catId);
-    }
-});
-
-async function saveLink(title, url, categoryId, icon = '') {
-    if (!CONFIG.password) {
-        notify('保存失败', '未配置密码，请先在侧边栏登录。');
-        return;
-    }
-
-    if (!icon) {
-        try {
-            const u = new URL(url);
-            icon = \`https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=\${encodeURIComponent(u.origin)}&size=128\`;
-        } catch(e){}
-    }
-
-    try {
-        const res = await fetch(\`\${CONFIG.apiBase}/api/link\`, {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json',
-                'x-auth-password': CONFIG.password
-            },
-            body: JSON.stringify({
-                title: title || '未命名',
-                url: url,
-                categoryId: categoryId,
-                icon: icon
-            })
-        });
-
-        if (res.ok) {
-            notify('保存成功', \`已保存到 CloudNav\`);
-            chrome.runtime.sendMessage({ type: 'refresh' }).catch(() => {});
-            const newLink = { id: Date.now().toString(), title, url, categoryId, icon };
-            linkCache.unshift(newLink);
-            updateMenuTitle(url);
-        } else {
-            notify('保存失败', \`服务器错误: \${res.status}\`);
-        }
-    } catch (e) {
-        notify('保存失败', '网络请求错误');
-    }
-}
-
-function notify(title, message) {
-    chrome.notifications.create({
-        type: 'basic',
-        iconUrl: 'icon.png',
-        title: title,
-        message: message,
-        priority: 1
-    });
-}
-`;
-
-  const extSidebarHtml = `<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <style>
-        :root {
-            --bg: #ffffff;
-            --text: #1e293b;
-            --border: #e2e8f0;
-            --hover: #f1f5f9;
-            --accent: #3b82f6;
-            --muted: #64748b;
-        }
-        @media (prefers-color-scheme: dark) {
-            :root {
-                --bg: #0f172a;
-                --text: #f1f5f9;
-                --border: #334155;
-                --hover: #1e293b;
-                --accent: #60a5fa;
-                --muted: #94a3b8;
-            }
-        }
-        body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); padding-bottom: 20px; width: 100%; box-sizing: border-box; }
-        
-        .header { position: sticky; top: 0; padding: 10px 12px; background: var(--bg); border-bottom: 1px solid var(--border); z-index: 10; display: flex; gap: 8px; }
-        .search-input { flex: 1; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--hover); color: var(--text); outline: none; box-sizing: border-box; font-size: 13px; }
-        .search-input:focus { border-color: var(--accent); }
-        
-        .refresh-btn { width: 30px; display: flex; items-center; justify-content: center; border: 1px solid var(--border); background: var(--hover); border-radius: 6px; color: var(--muted); cursor: pointer; transition: all 0.2s; }
-        .refresh-btn:hover { color: var(--accent); border-color: var(--accent); }
-        .refresh-btn:active { transform: scale(0.95); }
-        .rotating { animation: spin 1s linear infinite; }
-        @keyframes spin { 100% { transform: rotate(360deg); } }
-
-        .content { padding: 4px; }
-        .cat-group { margin-bottom: 2px; }
-        .cat-header { 
-            padding: 8px 10px; font-size: 13px; font-weight: 600; color: var(--text); 
-            cursor: pointer; display: flex; items-center; gap: 8px; border-radius: 6px;
-            user-select: none; transition: background 0.1s;
-        }
-        .cat-header:hover { background: var(--hover); }
-        .cat-arrow { width: 14px; height: 14px; color: var(--muted); transition: transform 0.2s; }
-        .cat-header.active .cat-arrow { transform: rotate(90deg); color: var(--accent); }
-        
-        .cat-header .lock-icon { width: 14px; height: 14px; color: #f59e0b; margin-left: auto; }
-
-        .cat-links { display: none; padding-left: 8px; margin-bottom: 8px; }
-        .cat-header.active + .cat-links { display: block; }
-        
-        .sub-cat-group { margin-top: 8px; margin-bottom: 4px; }
-        .sub-cat-title { 
-            padding: 4px 8px; font-size: 11px; font-weight: 700; color: var(--muted); 
-            text-transform: uppercase; letter-spacing: 0.05em; display: flex; items-center; gap: 4px;
-        }
-        .sub-cat-title::before { content: ""; width: 4px; height: 4px; background: var(--accent); border-radius: 50%; opacity: 0.5; }
-
-        .link-item { display: flex; items-center; gap: 8px; padding: 6px 8px; border-radius: 6px; text-decoration: none; color: var(--text); transition: background 0.1s; border-left: 2px solid transparent; }
-        .link-item:hover { background: var(--hover); border-left-color: var(--accent); }
-        .link-icon { width: 16px; height: 16px; flex-shrink: 0; display: flex; items-center; justify-content: center; overflow: hidden; }
-        .link-icon img { width: 100%; height: 100%; object-fit: contain; }
-        .link-info { min-width: 0; flex: 1; }
-        .link-title { font-size: 13px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
-        
-        .empty { text-align: center; padding: 20px; color: var(--muted); font-size: 12px; }
-        .loading { display: flex; justify-content: center; padding: 40px; color: var(--accent); font-size: 12px; }
-
-        /* 密码验证模态框样式 */
-        .modal-overlay {
-            position: fixed; inset: 0; background: rgba(0,0,0,0.5); 
-            display: none; items-center; justify-content: center; z-index: 100;
-            backdrop-blur: 2px;
-        }
-        .modal-overlay.show { display: flex; }
-        .modal-content {
-            background: var(--bg); padding: 20px; border-radius: 12px;
-            width: 240px; border: 1px solid var(--border); box-shadow: 0 10px 25px rgba(0,0,0,0.2);
-        }
-        .modal-title { font-size: 14px; font-weight: 600; margin-bottom: 12px; text-align: center; }
-        .modal-input {
-            width: 100%; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border);
-            background: var(--hover); color: var(--text); margin-bottom: 12px; box-sizing: border-box;
-            outline: none; text-align: center;
-        }
-        .modal-input:focus { border-color: var(--accent); }
-        .modal-btns { display: flex; gap: 8px; }
-        .modal-btn {
-            flex: 1; padding: 8px; border-radius: 6px; border: none; font-size: 13px; cursor: pointer;
-        }
-        .modal-btn-confirm { background: var(--accent); color: white; }
-        .modal-btn-cancel { background: var(--hover); color: var(--text); }
-    </style>
-</head>
-<body>
-    <div class="header">
-        <input type="text" id="search" class="search-input" placeholder="搜索..." autocomplete="off">
-        <button id="refresh" class="refresh-btn" title="同步最新数据">
-            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
-        </button>
-    </div>
-    <div id="content" class="content">
-        <div class="loading">初始化...</div>
-    </div>
-
-    <div id="auth-modal" class="modal-overlay">
-        <div class="modal-content">
-            <div id="auth-title" class="modal-title">请输入密码</div>
-            <input type="password" id="auth-input" class="modal-input" placeholder="密码">
-            <div class="modal-btns">
-                <button id="auth-cancel" class="modal-btn modal-btn-cancel">取消</button>
-                <button id="auth-confirm" class="modal-btn modal-btn-confirm">确定</button>
-            </div>
-        </div>
-    </div>
-
-    <script src="sidebar.js"></script>
-</body>
-</html>`;
-
-  const extSidebarJs = `const CONFIG = {
-  apiBase: "${domain}",
-  password: "${password}"
-};
-const CACHE_KEY = 'cloudnav_data';
-
-let port = null;
-try {
-    port = chrome.runtime.connect({ name: 'cloudnav_sidebar' });
-    chrome.windows.getCurrent((win) => {
-        if (win && port) {
-            port.postMessage({ type: 'init', windowId: win.id });
-        }
-    });
-
-    port.onMessage.addListener((msg) => {
-        if (msg.action === 'close_panel') {
-            window.close();
-        }
-    });
-} catch(e) {
-    console.error('Connection failed', e);
-}
-
-document.addEventListener('DOMContentLoaded', async () => {
-    const container = document.getElementById('content');
-    const searchInput = document.getElementById('search');
-    const refreshBtn = document.getElementById('refresh');
-    
-    // 密码模态框元素
-    const authModal = document.getElementById('auth-modal');
-    const authTitle = document.getElementById('auth-title');
-    const authInput = document.getElementById('auth-input');
-    const authCancel = document.getElementById('auth-cancel');
-    const authConfirm = document.getElementById('auth-confirm');
-    
-    let allLinks = [];
-    let allCategories = [];
-    let expandedCats = new Set(); 
-    let unlockedCategoryIds = new Set();
-    let currentAuthCat = null;
-
-    const getArrowIcon = () => {
-        return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="cat-arrow"><polyline points="9 18 15 12 9 6"></polyline></svg>';
-    };
-
-    const getLockIcon = () => {
-        return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lock-icon"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>';
-    };
-
-    const isCategoryLocked = (catId) => {
-        const cat = allCategories.find(c => c.id === catId);
-        if (!cat) return false;
-        if (cat.password && !unlockedCategoryIds.has(catId)) return true;
-        if (cat.parentId) return isCategoryLocked(cat.parentId);
-        return false;
-    };
-
-    const getLockedAncestor = (cat) => {
-        if (cat.password && !unlockedCategoryIds.has(cat.id)) return cat;
-        if (cat.parentId) {
-            const parent = allCategories.find(c => c.id === cat.parentId);
-            if (parent) return getLockedAncestor(parent);
-        }
-        return null;
-    };
-
-    const showAuthModal = (cat) => {
-        currentAuthCat = cat;
-        authTitle.textContent = \`解锁 "\${cat.name}"\`;
-        authInput.value = '';
-        authModal.classList.add('show');
-        authInput.focus();
-    };
-
-    const hideAuthModal = () => {
-        authModal.classList.remove('show');
-        currentAuthCat = null;
-    };
-
-    authCancel.onclick = hideAuthModal;
-    authConfirm.onclick = () => {
-        if (currentAuthCat && authInput.value === currentAuthCat.password) {
-            unlockedCategoryIds.add(currentAuthCat.id);
-            const idToExpand = currentAuthCat.id;
-            hideAuthModal();
-            render(searchInput.value);
-            // 如果解锁的是父分类，尝试展开它
-            if (!currentAuthCat.parentId) {
-                toggleCat(idToExpand, true);
-            }
-        } else {
-            alert('密码错误');
-            authInput.value = '';
-            authInput.focus();
-        }
-    };
-
-    authInput.onkeydown = (e) => {
-        if (e.key === 'Enter') authConfirm.onclick();
-        if (e.key === 'Escape') hideAuthModal();
-    };
-
-    const getFaviconUrl = (pageUrl) => {
-        try {
-            const url = new URL(chrome.runtime.getURL("/_favicon/"));
-            url.searchParams.set("pageUrl", pageUrl);
-            url.searchParams.set("size", "32");
-            return url.toString();
-        } catch (e) {
-            return '';
-        }
-    };
-
-    const toggleCat = (id, forceOpen = false) => {
-        const header = document.querySelector(\`.cat-header[data-id="\${id}"]\`);
-        if (header) {
-            if (forceOpen) {
-                header.classList.add('active');
-                expandedCats.add(id);
-            } else {
-                header.classList.toggle('active');
-                if (header.classList.contains('active')) {
-                    expandedCats.add(id);
-                } else {
-                    expandedCats.delete(id);
-                }
-            }
-        }
-    };
-
-    container.addEventListener('click', (e) => {
-        const header = e.target.closest('.cat-header');
-        if (header) {
-            const catId = header.dataset.id;
-            const cat = allCategories.find(c => c.id === catId);
-            if (cat) {
-                const lockedAncestor = getLockedAncestor(cat);
-                if (lockedAncestor) {
-                    showAuthModal(lockedAncestor);
-                    return;
-                }
-            }
-            toggleCat(catId);
-        }
-
-        const linkItem = e.target.closest('.link-item');
-        if (linkItem) {
-            // 链接点击时也可以增加一层校验，虽然渲染时已经过滤了，但为了安全
-            const url = linkItem.getAttribute('href');
-            const link = allLinks.find(l => l.url === url);
-            if (link && isCategoryLocked(link.categoryId)) {
-                e.preventDefault();
-                const cat = allCategories.find(c => c.id === link.categoryId);
-                const lockedAncestor = getLockedAncestor(cat);
-                if (lockedAncestor) showAuthModal(lockedAncestor);
-            }
-        }
-    });
-
-    const render = (filter = '') => {
-        const q = filter.toLowerCase();
-        let html = '';
-        let hasContent = false;
-        
-        const isSearching = q.length > 0;
-
-        const parents = allCategories.filter(c => !c.parentId);
-
-        parents.forEach(cat => {
-            const subCats = allCategories.filter(sc => sc.parentId === cat.id);
-            const directLinks = allLinks.filter(l => l.categoryId === cat.id);
-            
-            const isLocked = isCategoryLocked(cat.id);
-            
-            const matchesQuery = (l) => !q || 
-                                       l.title.toLowerCase().includes(q) || 
-                                       l.url.toLowerCase().includes(q) || 
-                                       (l.description && l.description.toLowerCase().includes(q));
-
-            const filteredDirectLinks = isLocked ? [] : directLinks.filter(matchesQuery);
-            const subCatResults = isLocked ? [] : subCats.map(sc => ({
-                ...sc,
-                links: allLinks.filter(l => l.categoryId === sc.id).filter(matchesQuery)
-            })).filter(res => res.links.length > 0);
-
-            if (!isLocked && filteredDirectLinks.length === 0 && subCatResults.length === 0) return;
-            hasContent = true;
-
-            const isOpen = expandedCats.has(cat.id) || isSearching;
-            const activeClass = isOpen ? 'active' : '';
-
-            html += \`
-            <div class="cat-group">
-                <div class="cat-header \${activeClass}" data-id="\${cat.id}">
-                    \${getArrowIcon()}
-                    <span>\${cat.name}</span>
-                    \${isLocked ? getLockIcon() : ''}
-                </div>
-                <div class="cat-links">
-            \`;
-            
-            // 渲染直接属于父分类的链接
-            filteredDirectLinks.forEach(link => {
-                const iconSrc = getFaviconUrl(link.url);
-                html += \`
-                    <a href="\${link.url}" target="_blank" class="link-item">
-                        <div class="link-icon"><img src="\${iconSrc}" /></div>
-                        <div class="link-info">
-                            <div class="link-title">\${link.title}</div>
-                        </div>
-                    </a>
-                \`;
-            });
-
-            // 渲染二级分类及其链接
-            subCatResults.forEach(sub => {
-                const isSubLocked = isCategoryLocked(sub.id);
-                html += \`
-                    <div class="sub-cat-group">
-                        <div class="sub-cat-title" style="display: flex; align-items: center; justify-content: space-between;">
-                            <span>\${sub.name}</span>
-                            \${isSubLocked ? '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#f59e0b;"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>' : ''}
-                        </div>
-                        \${isSubLocked ? '' : sub.links.map(link => {
-                            const iconSrc = getFaviconUrl(link.url);
-                            return \`
-                                <a href="\${link.url}" target="_blank" class="link-item" style="margin-left: 8px;">
-                                    <div class="link-icon"><img src="\${iconSrc}" /></div>
-                                    <div class="link-info">
-                                        <div class="link-title">\${link.title}</div>
-                                    </div>
-                                </a>
-                            \`;
-                        }).join('')}
-                    </div>
-                \`;
-            });
-
-            html += \`</div></div>\`;
-        });
-
-        if (!hasContent) {
-            container.innerHTML = filter ? '<div class="empty">无搜索结果</div>' : '<div class="empty">暂无数据</div>';
-        } else {
-            container.innerHTML = html;
-        }
-    };
-
-    const loadData = async (forceRefresh = false) => {
-        try {
-            if (!forceRefresh) {
-                const cached = await chrome.storage.local.get(CACHE_KEY);
-                if (cached[CACHE_KEY]) {
-                    const data = cached[CACHE_KEY];
-                    allLinks = data.links || [];
-                    allCategories = data.categories || [];
-                    render(searchInput.value);
-                    return;
-                }
-            }
-
-            refreshBtn.classList.add('rotating');
-            container.innerHTML = '<div class="loading">同步数据中...</div>';
-            
-            const res = await fetch(\`\${CONFIG.apiBase}/api/storage\`, {
-                headers: { 'x-auth-password': CONFIG.password }
-            });
-            
-            if (!res.ok) throw new Error("Sync failed");
-            
-            const data = await res.json();
-            allLinks = data.links || [];
-            allCategories = data.categories || [];
-            
-            await chrome.storage.local.set({ [CACHE_KEY]: data });
-            
-            render(searchInput.value);
-        } catch (e) {
-            container.innerHTML = \`<div class="empty" style="color:#ef4444">加载失败: \${e.message}<br>请点击右上角刷新</div>\`;
-        } finally {
-            refreshBtn.classList.remove('rotating');
-        }
-    };
-
-    loadData();
-
-    searchInput.addEventListener('input', (e) => render(e.target.value));
-    refreshBtn.addEventListener('click', () => loadData(true));
-
-    chrome.runtime.onMessage.addListener((msg) => {
-        if (msg.type === 'refresh') {
-            loadData(true);
-        }
-    });
-});`;
-
-  const renderCodeBlock = (filename: string, code: string) => (
-    <div className="rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden shrink-0">
-        <div className="flex justify-between items-center bg-slate-50 dark:bg-slate-700/50 px-3 py-2 border-b border-slate-200 dark:border-slate-700">
-            <span className="text-xs font-mono font-medium text-slate-600 dark:text-slate-300">{filename}</span>
-            <div className="flex items-center gap-2">
-                <button 
-                    onClick={() => handleDownloadFile(filename, code)}
-                    className="text-xs flex items-center gap-1 text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:underline"
-                    title="下载文件"
-                >
-                    <Download size={12}/>
-                    Download
-                </button>
-                <div className="w-px h-3 bg-slate-300 dark:bg-slate-600"></div>
-                <button 
-                    onClick={() => handleCopy(code, filename)}
-                    className="text-xs flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline"
-                >
-                    {copiedStates[filename] ? <Check size={12}/> : <Copy size={12}/>}
-                    {copiedStates[filename] ? 'Copied' : 'Copy'}
-                </button>
-            </div>
-        </div>
-        <div className="bg-slate-900 p-3 overflow-x-auto">
-            <pre className="text-[10px] md:text-xs font-mono text-slate-300 leading-relaxed whitespace-pre">
-                {code}
-            </pre>
-        </div>
-    </div>
-  );
+  };
 
   const generateIconBlob = async (): Promise<Blob | null> => {
-     const iconUrl = localSiteSettings.favicon;
-     if (!iconUrl) return null;
+    const iconUrl = localSiteSettings.favicon;
+    if (!iconUrl) return null;
 
-     try {
-         const img = new Image();
-         img.crossOrigin = "anonymous";
-         img.src = iconUrl;
+    try {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.src = iconUrl;
 
-         await new Promise((resolve, reject) => {
-             img.onload = resolve;
-             img.onerror = reject;
-         });
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = reject;
+      });
 
-         const canvas = document.createElement('canvas');
-         canvas.width = 128;
-         canvas.height = 128;
-         const ctx = canvas.getContext('2d');
-         if (!ctx) throw new Error('Canvas error');
+      const canvas = document.createElement('canvas');
+      canvas.width = 128;
+      canvas.height = 128;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
 
-         ctx.drawImage(img, 0, 0, 128, 128);
-
-         return new Promise((resolve) => {
-             canvas.toBlob((blob) => {
-                 resolve(blob);
-             }, 'image/png');
-         });
-     } catch (e) {
-         console.error(e);
-         return null;
-     }
+      ctx.drawImage(img, 0, 0, 128, 128);
+      return await new Promise((resolve) => {
+        canvas.toBlob((blob) => resolve(blob), 'image/png');
+      });
+    } catch {
+      return null;
+    }
   };
 
   const handleDownloadIcon = async () => {
     const blob = await generateIconBlob();
     if (!blob) {
-        alert("生成图片失败 (可能是跨域限制)。\n\n请尝试右键点击下方的预览图片，选择 '图片另存为...' 保存。");
-        return;
+      onNotify?.('生成图标失败（可能受跨域限制），可右键预览图另存为', 'error');
+      return;
     }
-    const url = window.URL.createObjectURL(blob);
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = "icon.png";
+    a.download = 'icon.png';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    window.URL.revokeObjectURL(url);
+    URL.revokeObjectURL(url);
   };
 
   const handleDownloadZip = async () => {
     setIsZipping(true);
     try {
-        const zip = new JSZip();
-        
-        zip.file("manifest.json", getManifestJson());
-        zip.file("background.js", extBackgroundJs);
-        zip.file("sidebar.html", extSidebarHtml);
-        zip.file("sidebar.js", extSidebarJs);
-        
-        const iconBlob = await generateIconBlob();
-        if (iconBlob) {
-            zip.file("icon.png", iconBlob);
-        } else {
-            console.warn("Could not generate icon for zip");
-            zip.file("icon_missing.txt", "Icon generation failed due to CORS. Please save the icon manually.");
-        }
+      // 动态加载 JSZip，避免增大首屏体积
+      const { default: JSZip } = await import('jszip');
+      const zip = new JSZip();
 
-        const content = await zip.generateAsync({ type: "blob" });
-        const url = window.URL.createObjectURL(content);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = "CloudNav-Ext.zip";
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        window.URL.revokeObjectURL(url);
-        
-    } catch(e) {
-        console.error(e);
-        alert("打包下载失败");
+      zip.file('manifest.json', extensionFiles.manifestJson);
+      zip.file('background.js', extensionFiles.backgroundJs);
+      zip.file('sidebar.html', extensionFiles.sidebarHtml);
+      zip.file('sidebar.js', extensionFiles.sidebarJs);
+
+      const iconBlob = await generateIconBlob();
+      if (iconBlob) {
+        zip.file('icon.png', iconBlob);
+      } else {
+        zip.file(
+          'icon_missing.txt',
+          'Icon generation failed due to CORS or empty favicon. Please save an icon.png manually.'
+        );
+      }
+
+      const content = await zip.generateAsync({ type: 'blob' });
+      const url = URL.createObjectURL(content);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'CloudNav-Ext.zip';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      onNotify?.('扩展压缩包已开始下载', 'success');
+    } catch (e) {
+      console.error(e);
+      onNotify?.('打包下载失败', 'error');
     } finally {
-        setIsZipping(false);
+      setIsZipping(false);
     }
   };
+
+  const renderCodeBlock = (filename: string, code: string) => (
+    <div className="rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden shrink-0">
+      <div className="flex justify-between items-center bg-slate-50 dark:bg-slate-700/50 px-3 py-2 border-b border-slate-200 dark:border-slate-700">
+        <span className="text-xs font-mono font-medium text-slate-600 dark:text-slate-300">
+          {filename}
+        </span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => downloadTextFile(code, filename)}
+            className="text-xs flex items-center gap-1 text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:underline"
+            title="下载文件"
+          >
+            <Download size={12} />
+            Download
+          </button>
+          <div className="w-px h-3 bg-slate-300 dark:bg-slate-600" />
+          <button
+            type="button"
+            onClick={() => handleCopy(code, filename)}
+            className="text-xs flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline"
+          >
+            {copiedStates[filename] ? <Check size={12} /> : <Copy size={12} />}
+            {copiedStates[filename] ? 'Copied' : 'Copy'}
+          </button>
+        </div>
+      </div>
+      <div className="bg-slate-900 p-3 overflow-x-auto max-h-60">
+        <pre className="text-[10px] md:text-xs font-mono text-slate-300 leading-relaxed whitespace-pre">
+          {code}
+        </pre>
+      </div>
+    </div>
+  );
 
   if (!isOpen) return null;
 
@@ -1023,351 +388,467 @@ document.addEventListener('DOMContentLoaded', async () => {
     { id: 'site', label: '网站设置', icon: LayoutTemplate },
     { id: 'ai', label: 'AI 设置', icon: Bot },
     { id: 'tools', label: '扩展工具', icon: Wrench },
-  ];
+  ] as const;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-      <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl w-full max-w-4xl overflow-hidden border border-slate-200 dark:border-slate-700 flex max-h-[90vh] flex-col md:flex-row">
-        
-        <div className="w-full md:w-48 bg-slate-50 dark:bg-slate-800/50 border-r border-slate-200 dark:border-slate-700 flex flex-row md:flex-col p-2 gap-1 overflow-x-auto shrink-0">
-            {tabs.map(tab => (
-                <button
-                    key={tab.id}
-                    onClick={() => setActiveTab(tab.id as any)}
-                    className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
-                        activeTab === tab.id 
-                        ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300' 
-                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700'
-                    }`}
-                >
-                    <tab.icon size={18} />
-                    {tab.label}
-                </button>
-            ))}
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm"
+      onClick={() => !isProcessing && onClose()}
+      role="dialog"
+      aria-modal="true"
+    >
+      <div
+        className="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl w-full max-w-4xl overflow-hidden border border-slate-200 dark:border-slate-700 flex max-h-[90vh] flex-col md:flex-row"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="w-full md:w-48 bg-slate-50 dark:bg-slate-800/50 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-700 flex flex-row md:flex-col p-2 gap-1 overflow-x-auto shrink-0">
+          {tabs.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
+                activeTab === tab.id
+                  ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300'
+                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
+            >
+              <tab.icon size={18} />
+              {tab.label}
+            </button>
+          ))}
         </div>
 
         <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-white dark:bg-slate-800">
-             <div className="flex justify-between items-center p-4 border-b border-slate-200 dark:border-slate-700 shrink-0">
-                <h3 className="text-lg font-semibold dark:text-white">设置</h3>
-                <button onClick={onClose} className="p-1 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-full transition-colors">
-                    <X className="w-5 h-5 dark:text-slate-400" />
-                </button>
-            </div>
-            
-            <div className="flex-1 overflow-y-auto p-6 pb-12">
-                
-                {activeTab === 'site' && (
-                    <div className="space-y-6 animate-in fade-in duration-300">
-                        <div className="space-y-4">
-                            <div>
-                                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">网页标题 (Title)</label>
-                                <input 
-                                    type="text" 
-                                    value={localSiteSettings.title}
-                                    onChange={(e) => handleSiteChange('title', e.target.value)}
-                                    className="w-full p-2 rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
-                                />
-                            </div>
-                            <div>
-                                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">导航栏标题</label>
-                                <input 
-                                    type="text" 
-                                    value={localSiteSettings.navTitle}
-                                    onChange={(e) => handleSiteChange('navTitle', e.target.value)}
-                                    className="w-full p-2 rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
-                                />
-                            </div>
-                            <div>
-                                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">网站图标 (Favicon URL)</label>
-                                <div className="flex gap-3 items-center">
-                                    <div className="w-10 h-10 rounded-lg bg-slate-100 dark:bg-slate-700 flex items-center justify-center overflow-hidden border border-slate-200 dark:border-slate-600">
-                                        {localSiteSettings.favicon ? <img src={localSiteSettings.favicon} className="w-full h-full object-cover"/> : <Globe size={20} className="text-slate-400"/>}
-                                    </div>
-                                    <input 
-                                        type="text" 
-                                        value={localSiteSettings.favicon}
-                                        onChange={(e) => handleSiteChange('favicon', e.target.value)}
-                                        placeholder="https://example.com/favicon.ico"
-                                        className="flex-1 p-2 rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
-                                    />
-                                </div>
-                                <div className="mt-3">
-                                    <div className="flex items-center justify-between mb-2">
-                                        <p className="text-xs text-slate-500">选择生成的随机图标 (点击右侧按钮刷新):</p>
-                                        <button 
-                                            type="button"
-                                            onClick={() => updateGeneratedIcons(localSiteSettings.navTitle)}
-                                            className="text-xs flex items-center gap-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-slate-700 px-2 py-1 rounded transition-colors"
-                                        >
-                                            <RefreshCw size={12} /> 随机生成
-                                        </button>
-                                    </div>
-                                    <div className="flex gap-2">
-                                        {generatedIcons.map((icon, idx) => (
-                                            <button 
-                                                key={idx}
-                                                onClick={() => handleSiteChange('favicon', icon)}
-                                                className="w-8 h-8 rounded hover:ring-2 ring-blue-500 transition-all border border-slate-100 dark:border-slate-600"
-                                            >
-                                                <img src={icon} className="w-full h-full rounded" />
-                                            </button>
-                                        ))}
-                                    </div>
-                                </div>
-                            </div>
-                            <div>
-                                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">身份验证过期天数</label>
-                                <div className="relative">
-                                    <input 
-                                        type="number" 
-                                        min="0"
-                                        value={localSiteSettings.passwordExpiryDays}
-                                        onChange={(e) => handleSiteChange('passwordExpiryDays', parseInt(e.target.value) || 0)}
-                                        className="w-full p-2 rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
-                                    />
-                                </div>
-                                <p className="text-xs text-slate-500 mt-1">设置为 0 表示永久不退出，默认 7 天后自动退出</p>
-                            </div>
-                        </div>
+          <div className="flex justify-between items-center p-4 border-b border-slate-200 dark:border-slate-700 shrink-0">
+            <h3 className="text-lg font-semibold dark:text-white">设置</h3>
+            <button
+              type="button"
+              onClick={() => !isProcessing && onClose()}
+              className="p-1 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-full transition-colors"
+              aria-label="关闭"
+            >
+              <X className="w-5 h-5 dark:text-slate-400" />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-6 pb-12">
+            {activeTab === 'site' && (
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    网页标题 (Title)
+                  </label>
+                  <input
+                    type="text"
+                    value={localSiteSettings.title}
+                    onChange={(e) => handleSiteChange('title', e.target.value)}
+                    className="w-full p-2 rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    导航栏标题
+                  </label>
+                  <input
+                    type="text"
+                    value={localSiteSettings.navTitle}
+                    onChange={(e) => handleSiteChange('navTitle', e.target.value)}
+                    className="w-full p-2 rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    网站图标 (Favicon URL)
+                  </label>
+                  <div className="flex gap-3 items-center">
+                    <div className="w-10 h-10 rounded-lg bg-slate-100 dark:bg-slate-700 flex items-center justify-center overflow-hidden border border-slate-200 dark:border-slate-600 shrink-0">
+                      {localSiteSettings.favicon ? (
+                        <img
+                          src={localSiteSettings.favicon}
+                          alt="Favicon"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <Globe size={20} className="text-slate-400" />
+                      )}
                     </div>
+                    <input
+                      type="text"
+                      value={localSiteSettings.favicon}
+                      onChange={(e) => handleSiteChange('favicon', e.target.value)}
+                      placeholder="https://example.com/favicon.ico"
+                      className="flex-1 p-2 rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                  <div className="mt-3">
+                    <div className="flex items-center justify-between mb-2">
+                      <p className="text-xs text-slate-500">
+                        选择生成的随机图标 (点击右侧按钮刷新):
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => updateGeneratedIcons(localSiteSettings.navTitle)}
+                        className="text-xs flex items-center gap-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-slate-700 px-2 py-1 rounded transition-colors"
+                      >
+                        <RefreshCw size={12} /> 随机生成
+                      </button>
+                    </div>
+                    <div className="flex gap-2">
+                      {generatedIcons.map((icon, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => handleSiteChange('favicon', icon)}
+                          className="w-8 h-8 rounded hover:ring-2 ring-blue-500 transition-all border border-slate-100 dark:border-slate-600"
+                        >
+                          <img src={icon} alt="" className="w-full h-full rounded" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    身份验证过期天数
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={localSiteSettings.passwordExpiryDays}
+                    onChange={(e) => {
+                      const val = parseInt(e.target.value, 10);
+                      handleSiteChange('passwordExpiryDays', Number.isNaN(val) ? 0 : Math.max(0, val));
+                    }}
+                    className="w-full p-2 rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  <p className="text-xs text-slate-500 mt-1">
+                    设置为 0 表示永久不过期，默认 7 天后会话自动失效（点击下方「保存更改」生效）
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'ai' && (
+              <div className="space-y-6">
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    AI 提供商
+                  </label>
+                  <select
+                    value={localConfig.provider}
+                    onChange={(e) =>
+                      handleChange('provider', e.target.value as AIConfig['provider'])
+                    }
+                    className="w-full p-2 rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value="gemini">Google Gemini</option>
+                    <option value="openai">OpenAI Compatible (ChatGPT, DeepSeek, Claude...)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    API Key
+                  </label>
+                  <div className="relative">
+                    <Key
+                      size={16}
+                      className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                    />
+                    <input
+                      type="password"
+                      value={localConfig.apiKey}
+                      onChange={(e) => handleChange('apiKey', e.target.value)}
+                      placeholder="sk-..."
+                      className="w-full pl-10 p-2 rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 font-mono"
+                    />
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">
+                    登录后该配置会同步保存在您专属的 Cloudflare KV 中（受访问密码鉴权保护），AI 请求优先通过服务端代理转发以规避跨域限制。
+                  </p>
+                </div>
+
+                {localConfig.provider === 'openai' && (
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Base URL (HTTPS API 地址)
+                    </label>
+                    <input
+                      type="url"
+                      value={localConfig.baseUrl}
+                      onChange={(e) => handleChange('baseUrl', e.target.value)}
+                      placeholder="https://api.openai.com/v1"
+                      className="w-full p-2 rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
                 )}
 
-                {activeTab === 'ai' && (
-                    <div className="space-y-6 animate-in fade-in duration-300">
-                        <div>
-                            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">AI 提供商</label>
-                            <select 
-                                value={localConfig.provider}
-                                onChange={(e) => handleChange('provider', e.target.value)}
-                                className="w-full p-2 rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
-                            >
-                                <option value="gemini">Google Gemini</option>
-                                <option value="openai">OpenAI Compatible (ChatGPT, DeepSeek, Claude...)</option>
-                            </select>
-                        </div>
-                        
-                        <div>
-                            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">API Key</label>
-                            <div className="relative">
-                                <Key size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                                <input 
-                                    type="password" 
-                                    value={localConfig.apiKey}
-                                    onChange={(e) => handleChange('apiKey', e.target.value)}
-                                    placeholder="sk-..."
-                                    className="w-full pl-10 p-2 rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 font-mono"
-                                />
-                            </div>
-                            <p className="text-xs text-slate-500 mt-1">Key 仅存储在本地浏览器缓存中，不会发送到我们的服务器。</p>
-                        </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    模型名称 (Model Name)
+                  </label>
+                  <input
+                    type="text"
+                    value={localConfig.model}
+                    onChange={(e) => handleChange('model', e.target.value)}
+                    placeholder={
+                      localConfig.provider === 'gemini' ? 'gemini-2.5-flash' : 'gpt-4o-mini'
+                    }
+                    className="w-full p-2 rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
 
-                        {localConfig.provider === 'openai' && (
-                            <div>
-                                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Base URL (API 地址)</label>
-                                <input 
-                                    type="text" 
-                                    value={localConfig.baseUrl}
-                                    onChange={(e) => handleChange('baseUrl', e.target.value)}
-                                    placeholder="https://api.openai.com/v1"
-                                    className="w-full p-2 rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
-                                />
-                            </div>
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-700 space-y-3">
+                  <h4 className="text-sm font-semibold dark:text-slate-200">批量操作</h4>
+                  {isProcessing ? (
+                    <div className="space-y-2">
+                      <div className="flex justify-between text-xs text-slate-600 dark:text-slate-400">
+                        <span>
+                          正在生成描述... ({progress.current}/{progress.total}，成功{' '}
+                          {progress.succeeded}，失败 {progress.failed})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            shouldStopRef.current = true;
+                          }}
+                          className="text-red-500 flex items-center gap-1 hover:underline"
+                        >
+                          <PauseCircle size={12} /> 停止
+                        </button>
+                      </div>
+                      <div className="w-full h-2 bg-slate-100 dark:bg-slate-700 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-blue-500 transition-all duration-300"
+                          style={{
+                            width: `${progress.total ? (progress.current / progress.total) * 100 : 0}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  ) : bulkConfirming ? (
+                    <div className="p-3 rounded-lg bg-purple-50 dark:bg-purple-900/20 border border-purple-200 dark:border-purple-800 flex items-center justify-between gap-3">
+                      <span className="text-xs text-purple-800 dark:text-purple-200">
+                        发现 {missingLinksCount} 个缺少描述的书签，确认开始 AI 批量补全？
+                      </span>
+                      <div className="flex gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setBulkConfirming(false)}
+                          className="px-2.5 py-1 text-xs rounded bg-white dark:bg-slate-700 text-slate-600 dark:text-slate-200 border border-slate-200 dark:border-slate-600"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          onClick={startBulkGenerate}
+                          className="px-2.5 py-1 text-xs rounded bg-purple-600 hover:bg-purple-700 text-white font-medium"
+                        >
+                          开始生成
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBulkMessage('');
+                        if (!localConfig.apiKey) {
+                          setBulkMessage('请先填写 API Key');
+                          return;
+                        }
+                        if (missingLinksCount === 0) {
+                          setBulkMessage('所有链接都已有描述！');
+                          return;
+                        }
+                        setBulkConfirming(true);
+                      }}
+                      className="flex items-center gap-2 text-sm text-purple-600 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 px-3 py-2 rounded-lg transition-colors border border-purple-200 dark:border-purple-800"
+                    >
+                      <Sparkles size={16} /> 一键补全所有缺失的描述 ({missingLinksCount})
+                    </button>
+                  )}
+
+                  {bulkMessage && (
+                    <div className="text-xs text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                      <AlertCircle size={14} className="text-blue-500" />
+                      <span>{bulkMessage}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'tools' && (
+              <div className="space-y-8">
+                <div className="space-y-3">
+                  <h4 className="font-medium text-slate-800 dark:text-slate-200 flex items-center gap-2">
+                    <span className="flex items-center justify-center w-6 h-6 rounded-full bg-blue-100 text-blue-600 text-xs font-bold">
+                      1
+                    </span>
+                    输入访问密码（仅用于生成本地插件代码）
+                  </h4>
+                  <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl border border-slate-200 dark:border-slate-700 space-y-3">
+                    <div>
+                      <label className="text-xs text-slate-500 mb-1 block">
+                        API 域名 (自动获取)
+                      </label>
+                      <code className="block w-full p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-xs text-slate-600 dark:text-slate-400 font-mono truncate">
+                        {domain}
+                      </code>
+                    </div>
+                    <div>
+                      <label className="text-xs text-slate-500 mb-1 block">
+                        访问密码 (PASSWORD)
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type={showExtPassword ? 'text' : 'password'}
+                          value={extPassword}
+                          onChange={(e) => setExtPassword(e.target.value)}
+                          className="flex-1 p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-sm outline-none font-mono dark:text-white"
+                          placeholder="请输入部署时设置的 PASSWORD"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowExtPassword((v) => !v)}
+                          className="px-3 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 hover:border-blue-500 rounded text-slate-600 dark:text-slate-400 transition-colors"
+                          title={showExtPassword ? '隐藏密码' : '显示密码'}
+                        >
+                          {showExtPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-1">
+                        为保障安全，网页端使用 HttpOnly 会话 Cookie，不再将明文密码保存在浏览器缓存中；导出扩展时在此临时填入即可。
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  <h4 className="font-medium text-slate-800 dark:text-slate-200 flex items-center gap-2">
+                    <span className="flex items-center justify-center w-6 h-6 rounded-full bg-blue-100 text-blue-600 text-xs font-bold">
+                      2
+                    </span>
+                    选择浏览器类型
+                  </h4>
+                  <div className="grid grid-cols-2 gap-4">
+                    <button
+                      type="button"
+                      onClick={() => setBrowserType('chrome')}
+                      className={`p-4 rounded-xl border-2 transition-all flex flex-col items-center gap-2 ${
+                        browserType === 'chrome'
+                          ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300'
+                          : 'border-slate-200 dark:border-slate-700 hover:border-blue-300 bg-white dark:bg-slate-800'
+                      }`}
+                    >
+                      <span className="font-semibold">Chrome / Edge</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBrowserType('firefox')}
+                      className={`p-4 rounded-xl border-2 transition-all flex flex-col items-center gap-2 ${
+                        browserType === 'firefox'
+                          ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300'
+                          : 'border-slate-200 dark:border-slate-700 hover:border-blue-300 bg-white dark:bg-slate-800'
+                      }`}
+                    >
+                      <span className="font-semibold">Mozilla Firefox</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-4">
+                  <h4 className="font-medium text-slate-800 dark:text-slate-200 flex items-center gap-2">
+                    <span className="flex items-center justify-center w-6 h-6 rounded-full bg-blue-100 text-blue-600 text-xs font-bold">
+                      3
+                    </span>
+                    配置步骤与代码
+                  </h4>
+
+                  <div className="bg-slate-50 dark:bg-slate-800/50 p-5 rounded-xl border border-slate-200 dark:border-slate-700">
+                    <div className="mb-4">
+                      <button
+                        type="button"
+                        onClick={handleDownloadZip}
+                        disabled={isZipping}
+                        className="w-full flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-70 disabled:cursor-not-allowed text-white font-bold py-3 px-4 rounded-xl transition-colors shadow-lg shadow-blue-500/20"
+                      >
+                        <Package size={20} />
+                        {isZipping ? '打包中...' : '一键下载扩展包 (v7.7 Pro)'}
+                      </button>
+                    </div>
+
+                    <div className="p-3 bg-green-50 dark:bg-green-900/20 text-green-800 dark:text-green-200 rounded border border-green-200 dark:border-green-900/50 text-sm space-y-2">
+                      <div className="font-bold flex items-center gap-2">
+                        <Zap size={16} /> 安装要点 ({browserType === 'chrome' ? 'Chrome/Edge' : 'Firefox'}):
+                      </div>
+                      <ul className="list-disc list-inside text-xs space-y-1">
+                        <li>解压压缩包至本地目录，打开扩展管理页开启开发者模式并加载目录。</li>
+                        <li>支持左键 / Ctrl+Shift+E 极速开关侧边栏，网页右键支持二级分类直接收藏。</li>
+                        <li>已修复解锁目录崩溃、样式对齐与 HTML 转义安全问题。</li>
+                      </ul>
+                    </div>
+                  </div>
+
+                  <div className="p-4 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl flex items-center justify-between">
+                    <div className="flex items-center gap-4">
+                      <div className="w-12 h-12 rounded-lg bg-slate-100 dark:bg-slate-700 flex items-center justify-center overflow-hidden border border-slate-200 dark:border-slate-600">
+                        {localSiteSettings.favicon ? (
+                          <img
+                            src={localSiteSettings.favicon}
+                            alt=""
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <Globe size={24} className="text-slate-400" />
                         )}
-
-                        <div>
-                            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">模型名称 (Model Name)</label>
-                            <input 
-                                type="text" 
-                                value={localConfig.model}
-                                onChange={(e) => handleChange('model', e.target.value)}
-                                placeholder={localConfig.provider === 'gemini' ? "gemini-2.5-flash" : "gpt-3.5-turbo"}
-                                className="w-full p-2 rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
-                            />
+                      </div>
+                      <div>
+                        <div className="font-medium text-sm dark:text-white">
+                          插件图标 (icon.png)
                         </div>
-
-                        <div className="pt-4 border-t border-slate-100 dark:border-slate-700">
-                            <h4 className="text-sm font-semibold mb-2 dark:text-slate-200">批量操作</h4>
-                            {isProcessing ? (
-                                <div className="space-y-2">
-                                    <div className="flex justify-between text-xs text-slate-600 dark:text-slate-400">
-                                        <span>正在生成描述... ({progress.current}/{progress.total})</span>
-                                        <button onClick={() => { shouldStopRef.current = true; setIsProcessing(false); }} className="text-red-500 flex items-center gap-1 hover:underline">
-                                            <PauseCircle size={12}/> 停止
-                                        </button>
-                                    </div>
-                                    <div className="w-full h-2 bg-slate-100 dark:bg-slate-700 rounded-full overflow-hidden">
-                                        <div className="h-full bg-blue-500 transition-all duration-300" style={{ width: `${(progress.current / progress.total) * 100}%` }}></div>
-                                    </div>
-                                </div>
-                            ) : (
-                                <button 
-                                    onClick={handleBulkGenerate}
-                                    className="flex items-center gap-2 text-sm text-purple-600 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 px-3 py-2 rounded-lg transition-colors border border-purple-200 dark:border-purple-800"
-                                >
-                                    <Sparkles size={16} /> 一键补全所有缺失的描述
-                                </button>
-                            )}
-                        </div>
+                        <div className="text-xs text-slate-500">请保存此图片为 icon.png</div>
+                      </div>
                     </div>
-                )}
+                    <button
+                      type="button"
+                      onClick={handleDownloadIcon}
+                      className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/30 dark:hover:bg-blue-900/50 dark:text-blue-400 rounded-lg transition-colors"
+                    >
+                      <Download size={16} /> 下载图标
+                    </button>
+                  </div>
 
-                {activeTab === 'tools' && (
-                    <div className="space-y-8 animate-in fade-in duration-300">
-                        
-                        <div className="space-y-3">
-                            <h4 className="font-medium text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                                <span className="flex items-center justify-center w-6 h-                                -6 rounded-full bg-blue-100 text-blue-600 text-xs font-bold">1</span>
-                                输入访问密码
-                            </h4>
-                            <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl border border-slate-200 dark:border-slate-700">
-                                <div className="space-y-3">
-                                     <div>
-                                        <label className="text-xs text-slate-500 mb-1 block">API 域名 (自动获取)</label>
-                                        <code className="block w-full p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-xs text-slate-600 dark:text-slate-400 font-mono truncate">
-                                            {domain}
-                                        </code>
-                                     </div>
-                                     <div>
-                                        <label className="text-xs text-slate-500 mb-1 block">访问密码 (Password)</label>
-                                        <div className="flex gap-2">
-                                            <input 
-                                                type="text" 
-                                                value={password} 
-                                                readOnly 
-                                                className="flex-1 p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-sm outline-none font-mono"
-                                                placeholder="未登录 / 未设置"
-                                            />
-                                             <button onClick={() => handleCopy(password, 'pwd')} className="px-3 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 hover:border-blue-500 rounded text-slate-600 dark:text-slate-400 transition-colors">
-                                                {copiedStates['pwd'] ? <Check size={16}/> : <Copy size={16}/>}
-                                            </button>
-                                        </div>
-                                        <p className="text-[10px] text-slate-400 mt-1">此密码对应您部署时设置的 PASSWORD 环境变量。</p>
-                                     </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div className="space-y-3">
-                            <h4 className="font-medium text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                                <span className="flex items-center justify-center w-6 h-6 rounded-full bg-blue-100 text-blue-600 text-xs font-bold">2</span>
-                                选择浏览器类型
-                            </h4>
-                            <div className="grid grid-cols-2 gap-4">
-                                <button 
-                                    onClick={() => setBrowserType('chrome')}
-                                    className={`p-4 rounded-xl border-2 transition-all flex flex-col items-center gap-2 ${browserType === 'chrome' ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300' : 'border-slate-200 dark:border-slate-700 hover:border-blue-300 bg-white dark:bg-slate-800'}`}
-                                >
-                                    <span className="font-semibold">Chrome / Edge</span>
-                                </button>
-                                <button 
-                                    onClick={() => setBrowserType('firefox')}
-                                    className={`p-4 rounded-xl border-2 transition-all flex flex-col items-center gap-2 ${browserType === 'firefox' ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300' : 'border-slate-200 dark:border-slate-700 hover:border-blue-300 bg-white dark:bg-slate-800'}`}
-                                >
-                                    <span className="font-semibold">Mozilla Firefox</span>
-                                </button>
-                            </div>
-                        </div>
-
-                        <div className="space-y-4">
-                            <h4 className="font-medium text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                                <span className="flex items-center justify-center w-6 h-6 rounded-full bg-blue-100 text-blue-600 text-xs font-bold">3</span>
-                                配置步骤与代码
-                            </h4>
-                            
-                            <div className="bg-slate-50 dark:bg-slate-800/50 p-5 rounded-xl border border-slate-200 dark:border-slate-700">
-                                <h5 className="font-semibold text-sm mb-3 dark:text-slate-200">
-                                    安装指南 ({browserType === 'chrome' ? 'Chrome/Edge' : 'Firefox'}):
-                                </h5>
-                                <ol className="list-decimal list-inside text-sm text-slate-600 dark:text-slate-400 space-y-2 leading-relaxed">
-                                    <li>在电脑上新建文件夹 <code className="bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 font-mono text-xs">CloudNav-Pro</code>。</li>
-                                    <li><strong>[重要]</strong> 将下方图标保存为 <code className="bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 font-mono text-xs">icon.png</code>。</li>
-                                    <li>获取插件代码文件：
-                                        <ul className="list-disc list-inside ml-4 mt-1 space-y-1 text-slate-500">
-                                            <li><strong>方式一 (推荐)：</strong>点击下方的 <span className="text-blue-600 dark:text-blue-400 font-bold">"📦 一键下载所有文件"</span> 按钮，解压到该文件夹。</li>
-                                            <li><strong>方式二 (备用)：</strong>分别点击下方代码块的 <Download size={12} className="inline"/> 按钮下载或复制 <code className="bg-white dark:bg-slate-900 px-1 rounded">manifest.json</code>, <code className="bg-white dark:bg-slate-900 px-1 rounded">background.js</code> 等文件到该文件夹。</li>
-                                        </ul>
-                                    </li>
-                                    <li>
-                                        打开浏览器扩展管理页面 
-                                        {browserType === 'chrome' ? (
-                                            <> (Chrome: <code className="select-all bg-white dark:bg-slate-900 px-1 rounded">chrome://extensions</code>)</>
-                                        ) : (
-                                            <> (Firefox: <code className="select-all bg-white dark:bg-slate-900 px-1 rounded">about:debugging</code>)</>
-                                        )}。
-                                    </li>
-                                    <li className="text-blue-600 font-bold">操作关键点：</li>
-                                    <li>1. 开启右上角的 "开发者模式" (Chrome)。</li>
-                                    <li>2. 点击 "加载已解压的扩展程序"，选择包含上述文件的文件夹。</li>
-                                    <li>3. 前往 <code className="select-all bg-white dark:bg-slate-900 px-1 rounded">chrome://extensions/shortcuts</code>。</li>
-                                    <li>4. <strong>[重要]</strong> 找到 "打开/关闭 CloudNav 侧边栏"，设置快捷键 (如 Ctrl+Shift+E)。</li>
-                                </ol>
-                                
-                                <div className="mt-4 mb-4">
-                                    <button 
-                                        onClick={handleDownloadZip}
-                                        disabled={isZipping}
-                                        className="w-full flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-70 disabled:cursor-not-allowed text-white font-bold py-3 px-4 rounded-xl transition-colors shadow-lg shadow-blue-500/20"
-                                    >
-                                        <Package size={20} />
-                                        {isZipping ? '打包中...' : '📦 一键下载所有文件 (v7.6 Pro)'}
-                                    </button>
-                                </div>
-                                
-                                <div className="p-3 bg-green-50 dark:bg-green-900/20 text-green-800 dark:text-green-200 rounded border border-green-200 dark:border-green-900/50 text-sm space-y-2">
-                                    <div className="font-bold flex items-center gap-2"><Zap size={16}/> 完美交互方案 (v7.6):</div>
-                                    <ul className="list-disc list-inside text-xs space-y-1">
-                                        <li><strong>左键 / 快捷键:</strong> 极速打开/关闭侧边栏 (无弹窗延迟)。</li>
-                                        <li><strong>网页右键:</strong> 直接展示分类列表 (支持判重警告)。</li>
-                                        <li><strong>图标右键:</strong> 同上，统一为级联菜单，直接保存。</li>
-                                    </ul>
-                                </div>
-                            </div>
-
-                            <div className="p-4 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl flex items-center justify-between">
-                                <div className="flex items-center gap-4">
-                                     <div className="w-12 h-12 rounded-lg bg-slate-100 dark:bg-slate-700 flex items-center justify-center overflow-hidden border border-slate-200 dark:border-slate-600">
-                                        {localSiteSettings.favicon ? <img src={localSiteSettings.favicon} className="w-full h-full object-cover"/> : <Globe size={24} className="text-slate-400"/>}
-                                    </div>
-                                    <div>
-                                        <div className="font-medium text-sm dark:text-white">插件图标 (icon.png)</div>
-                                        <div className="text-xs text-slate-500">请保存此图片为 icon.png</div>
-                                    </div>
-                                </div>
-                                <button 
-                                    onClick={handleDownloadIcon}
-                                    className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/30 dark:hover:bg-blue-900/50 dark:text-blue-400 rounded-lg transition-colors"
-                                >
-                                    <Download size={16} /> 下载图标
-                                </button>
-                            </div>
-
-                            <div className="space-y-4">
-                                <div className="flex items-center gap-2 text-sm font-medium text-slate-800 dark:text-slate-200 pt-2 border-t border-slate-100 dark:border-slate-700">
-                                    <Sidebar size={18} className="text-purple-500"/> 核心配置
-                                </div>
-                                {renderCodeBlock('manifest.json', getManifestJson())}
-                                {renderCodeBlock('background.js', extBackgroundJs)}
-                                
-                                <div className="flex items-center gap-2 text-sm font-medium text-slate-800 dark:text-slate-200 pt-2 border-t border-slate-100 dark:border-slate-700">
-                                    <Keyboard size={18} className="text-green-500"/> 侧边栏导航功能 (Sidebar)
-                                </div>
-                                {renderCodeBlock('sidebar.html', extSidebarHtml)}
-                                {renderCodeBlock('sidebar.js', extSidebarJs)}
-                            </div>
-                        </div>
+                  <div className="space-y-4">
+                    <div className="flex items-center gap-2 text-sm font-medium text-slate-800 dark:text-slate-200 pt-2 border-t border-slate-100 dark:border-slate-700">
+                      <Sidebar size={18} className="text-purple-500" /> 核心配置
                     </div>
-                )}
+                    {renderCodeBlock('manifest.json', extensionFiles.manifestJson)}
+                    {renderCodeBlock('background.js', extensionFiles.backgroundJs)}
 
-            </div>
+                    <div className="flex items-center gap-2 text-sm font-medium text-slate-800 dark:text-slate-200 pt-2 border-t border-slate-100 dark:border-slate-700">
+                      <Keyboard size={18} className="text-green-500" /> 侧边栏导航功能 (Sidebar)
+                    </div>
+                    {renderCodeBlock('sidebar.html', extensionFiles.sidebarHtml)}
+                    {renderCodeBlock('sidebar.js', extensionFiles.sidebarJs)}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
 
-            <div className="p-4 border-t border-slate-200 dark:border-slate-700 flex justify-end bg-slate-50 dark:bg-slate-800/50 shrink-0">
-                <button 
-                    onClick={handleSave}
-                    className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg font-medium transition-colors shadow-lg shadow-blue-500/20"
-                >
-                    <Save size={18} /> 保存更改
-                </button>
-            </div>
+          <div className="p-4 border-t border-slate-200 dark:border-slate-700 flex justify-end bg-slate-50 dark:bg-slate-800/50 shrink-0">
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={isProcessing}
+              className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white px-6 py-2 rounded-lg font-medium transition-colors shadow-lg shadow-blue-500/20"
+            >
+              <Save size={18} /> 保存更改
+            </button>
+          </div>
         </div>
       </div>
     </div>

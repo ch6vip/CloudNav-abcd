@@ -1,127 +1,161 @@
+import { Category, LinkItem } from '../../types';
+import {
+  authenticateRequest,
+  buildCorsHeaders,
+  CloudNavEnv,
+  jsonResponse,
+} from '../../shared/serverAuth';
+import { generateId, isSafeIconUrl, normalizeHttpUrl } from '../../shared/url';
 
-interface Env {
-  CLOUDNAV_KV: any;
-  PASSWORD: string;
-}
+const METHODS = 'POST, OPTIONS';
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS, GET',
-  'Access-Control-Allow-Headers': 'Content-Type, x-auth-password',
-  'Access-Control-Max-Age': '86400',
-};
-
-export const onRequestOptions = async () => {
+export const onRequestOptions = async (context: { request: Request }) => {
   return new Response(null, {
     status: 204,
-    headers: corsHeaders,
+    headers: buildCorsHeaders(context.request, METHODS),
   });
 };
 
-export const onRequestPost = async (context: { request: Request; env: Env }) => {
+export const onRequestPost = async (context: { request: Request; env: CloudNavEnv }) => {
   const { request, env } = context;
 
-  // 1. Auth Check
-  const providedPassword = request.headers.get('x-auth-password');
-  const serverPassword = env.PASSWORD;
+  if (!env.PASSWORD) {
+    return jsonResponse(
+      { error: 'Server misconfigured: PASSWORD not set' },
+      request,
+      METHODS,
+      500
+    );
+  }
 
-  if (!serverPassword || providedPassword !== serverPassword) {
-    return new Response(JSON.stringify({ error: 'Unauthorized' }), {
-      status: 401,
-      headers: { 'Content-Type': 'application/json', ...corsHeaders },
-    });
+  const auth = await authenticateRequest(request, env);
+  if (!auth.authenticated) {
+    return jsonResponse({ error: 'Unauthorized' }, request, METHODS, 401);
   }
 
   try {
-    const newLinkData = await request.json() as any;
-    
-    // Validate input
-    if (!newLinkData.title || !newLinkData.url) {
-        return new Response(JSON.stringify({ error: 'Missing title or url' }), { status: 400, headers: corsHeaders });
+    const newLinkData = (await request.json()) as {
+      title?: unknown;
+      url?: unknown;
+      description?: unknown;
+      categoryId?: unknown;
+      icon?: unknown;
+      pinned?: unknown;
+    };
+
+    const rawTitle = typeof newLinkData.title === 'string' ? newLinkData.title.trim() : '';
+    const rawUrl = typeof newLinkData.url === 'string' ? newLinkData.url.trim() : '';
+
+    if (!rawTitle || !rawUrl) {
+      return jsonResponse({ error: 'Missing title or url' }, request, METHODS, 400);
     }
 
-    // 2. Fetch current data from KV
+    const normalizedUrl = normalizeHttpUrl(rawUrl);
+    if (!normalizedUrl) {
+      return jsonResponse(
+        { error: 'Invalid URL: only http:// and https:// URLs are allowed' },
+        request,
+        METHODS,
+        400
+      );
+    }
+
+    const rawIcon = typeof newLinkData.icon === 'string' ? newLinkData.icon.trim() : '';
+    const safeIcon = rawIcon && isSafeIconUrl(rawIcon) ? rawIcon : undefined;
+
     const currentDataStr = await env.CLOUDNAV_KV.get('app_data');
-    let currentData = { links: [], categories: [] };
-    
+    let currentData: { links: LinkItem[]; categories: Category[] } = {
+      links: [],
+      categories: [],
+    };
+
     if (currentDataStr) {
-        currentData = JSON.parse(currentDataStr);
+      const parsed = JSON.parse(currentDataStr) as Partial<{
+        links: LinkItem[];
+        categories: Category[];
+      }>;
+      currentData = {
+        links: Array.isArray(parsed.links) ? parsed.links : [],
+        categories: Array.isArray(parsed.categories) ? parsed.categories : [],
+      };
     }
 
-    // 3. Determine Category
+    // 确定目标分类
     let targetCatId = '';
     let targetCatName = '';
 
-    // 3a. Check for explicit categoryId from request
-    if (newLinkData.categoryId) {
-        const explicitCat = currentData.categories.find((c: any) => c.id === newLinkData.categoryId);
-        if (explicitCat) {
-            targetCatId = explicitCat.id;
-            targetCatName = explicitCat.name;
-        }
+    if (typeof newLinkData.categoryId === 'string' && newLinkData.categoryId) {
+      const explicitCat = currentData.categories.find(
+        (c) => c.id === newLinkData.categoryId
+      );
+      if (explicitCat) {
+        targetCatId = explicitCat.id;
+        targetCatName = explicitCat.name;
+      }
     }
 
-    // 3b. Fallback: Auto-detect if no explicit category or explicit one not found
     if (!targetCatId) {
-        if (currentData.categories && currentData.categories.length > 0) {
-            // Try to find specific keywords
-            const keywords = ['收集', '未分类', 'inbox', 'temp', 'later'];
-            const match = currentData.categories.find((c: any) => 
-                keywords.some(k => c.name.toLowerCase().includes(k))
-            );
+      if (currentData.categories.length > 0) {
+        const keywords = ['收集', '未分类', 'inbox', 'temp', 'later'];
+        const match = currentData.categories.find((c) =>
+          keywords.some((k) => c.name.toLowerCase().includes(k))
+        );
 
-            if (match) {
-                targetCatId = match.id;
-                targetCatName = match.name;
-            } else {
-                // Fallback to 'common' if exists, else first category
-                const common = currentData.categories.find((c: any) => c.id === 'common');
-                if (common) {
-                    targetCatId = 'common';
-                    targetCatName = common.name;
-                } else {
-                    targetCatId = currentData.categories[0].id;
-                    targetCatName = currentData.categories[0].name;
-                }
-            }
+        if (match) {
+          targetCatId = match.id;
+          targetCatName = match.name;
         } else {
-            // No categories exist at all
+          const common = currentData.categories.find((c) => c.id === 'common');
+          if (common) {
             targetCatId = 'common';
-            targetCatName = '默认';
+            targetCatName = common.name;
+          } else {
+            targetCatId = currentData.categories[0].id;
+            targetCatName = currentData.categories[0].name;
+          }
         }
+      } else {
+        targetCatId = 'common';
+        targetCatName = '默认';
+      }
     }
 
-    // 4. Create new link object
-    const newLink = {
-        id: Date.now().toString(),
-        title: newLinkData.title,
-        url: newLinkData.url,
-        description: newLinkData.description || '',
-        categoryId: targetCatId, 
-        createdAt: Date.now(),
-        pinned: false,
-        icon: undefined
+    const categoryLinks = currentData.links.filter(
+      (l) => !l.pinned && l.categoryId === targetCatId
+    );
+    const maxOrder =
+      categoryLinks.length > 0
+        ? Math.max(...categoryLinks.map((l) => (typeof l.order === 'number' ? l.order : 0)))
+        : -1;
+
+    const now = Date.now();
+    const newLink: LinkItem = {
+      id: generateId(),
+      title: rawTitle,
+      url: normalizedUrl,
+      description:
+        typeof newLinkData.description === 'string' ? newLinkData.description.trim() : '',
+      categoryId: targetCatId,
+      createdAt: now,
+      order: maxOrder + 1,
+      pinned: newLinkData.pinned === true,
+      icon: safeIcon,
     };
 
-    // 5. Append
-    // @ts-ignore
-    currentData.links = [newLink, ...(currentData.links || [])];
-
-    // 6. Save back to KV
+    currentData.links = [...currentData.links, newLink];
     await env.CLOUDNAV_KV.put('app_data', JSON.stringify(currentData));
 
-    return new Response(JSON.stringify({ 
-        success: true, 
+    return jsonResponse(
+      {
+        success: true,
         link: newLink,
-        categoryName: targetCatName 
-    }), {
-      headers: { 'Content-Type': 'application/json', ...corsHeaders },
-    });
-
-  } catch (err: any) {
-    return new Response(JSON.stringify({ error: err.message }), {
-      status: 500,
-      headers: { 'Content-Type': 'application/json', ...corsHeaders },
-    });
+        categoryName: targetCatName,
+      },
+      request,
+      METHODS
+    );
+  } catch (err) {
+    console.error('POST /api/link error:', err);
+    return jsonResponse({ error: 'Failed to save link' }, request, METHODS, 500);
   }
 };

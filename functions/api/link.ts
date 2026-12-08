@@ -1,159 +1,54 @@
 import { Category, LinkItem } from '../../types';
-import {
-  authenticateRequest,
-  buildCorsHeaders,
-  CloudNavEnv,
-  jsonResponse,
-} from '../../shared/serverAuth';
+import { authenticateRequest, buildCorsHeaders, CloudNavEnv, jsonResponse } from '../../shared/serverAuth';
 import { generateId, isSafeIconUrl, normalizeHttpUrl } from '../../shared/url';
 
 const METHODS = 'POST, OPTIONS';
 
-export const onRequestOptions = async (context: { request: Request }) => {
-  return new Response(null, {
-    status: 204,
-    headers: buildCorsHeaders(context.request, METHODS),
-  });
-};
+export const onRequestOptions = async ({ request }: { request: Request }) =>
+  new Response(null, { status: 204, headers: buildCorsHeaders(request, METHODS) });
 
-export const onRequestPost = async (context: { request: Request; env: CloudNavEnv }) => {
-  const { request, env } = context;
-
-  if (!env.PASSWORD) {
-    return jsonResponse(
-      { error: 'Server misconfigured: PASSWORD not set' },
-      request,
-      METHODS,
-      500
-    );
-  }
-
-  const auth = await authenticateRequest(request, env);
-  if (!auth.authenticated) {
-    return jsonResponse({ error: 'Unauthorized' }, request, METHODS, 401);
-  }
+export const onRequestPost = async ({ request, env }: { request: Request; env: CloudNavEnv }) => {
+  if (!env.PASSWORD) return jsonResponse({ error: 'Server misconfigured: PASSWORD not set' }, request, METHODS, 500);
+  if (!(await authenticateRequest(request, env)).authenticated) return jsonResponse({ error: 'Unauthorized' }, request, METHODS, 401);
 
   try {
-    const newLinkData = (await request.json()) as {
-      title?: unknown;
-      url?: unknown;
-      description?: unknown;
-      categoryId?: unknown;
-      icon?: unknown;
-      pinned?: unknown;
-    };
+    const body = (await request.json()) as Record<string, unknown>;
+    const title = typeof body.title === 'string' ? body.title.trim() : '';
+    const url = typeof body.url === 'string' ? normalizeHttpUrl(body.url) : null;
+    if (!title || !url) return jsonResponse({ error: 'Invalid or missing title/url (http/https only)' }, request, METHODS, 400);
 
-    const rawTitle = typeof newLinkData.title === 'string' ? newLinkData.title.trim() : '';
-    const rawUrl = typeof newLinkData.url === 'string' ? newLinkData.url.trim() : '';
+    const icon = typeof body.icon === 'string' && isSafeIconUrl(body.icon.trim()) ? body.icon.trim() : undefined;
+    const raw = await env.CLOUDNAV_KV.get('app_data');
+    const parsed = raw ? JSON.parse(raw) : {};
+    const links: LinkItem[] = Array.isArray(parsed.links) ? parsed.links : [];
+    const categories: Category[] = Array.isArray(parsed.categories) ? parsed.categories : [];
 
-    if (!rawTitle || !rawUrl) {
-      return jsonResponse({ error: 'Missing title or url' }, request, METHODS, 400);
-    }
+    const explicit = typeof body.categoryId === 'string' ? categories.find((c) => c.id === body.categoryId) : undefined;
+    const target =
+      explicit ||
+      categories.find((c) => ['收集', '未分类', 'inbox', 'temp', 'later'].some((k) => c.name.toLowerCase().includes(k))) ||
+      categories.find((c) => c.id === 'common') ||
+      categories[0];
 
-    const normalizedUrl = normalizeHttpUrl(rawUrl);
-    if (!normalizedUrl) {
-      return jsonResponse(
-        { error: 'Invalid URL: only http:// and https:// URLs are allowed' },
-        request,
-        METHODS,
-        400
-      );
-    }
+    const targetCatId = target?.id || 'common';
+    const maxOrder = links
+      .filter((l) => !l.pinned && l.categoryId === targetCatId)
+      .reduce((m, l) => Math.max(m, typeof l.order === 'number' ? l.order : 0), -1);
 
-    const rawIcon = typeof newLinkData.icon === 'string' ? newLinkData.icon.trim() : '';
-    const safeIcon = rawIcon && isSafeIconUrl(rawIcon) ? rawIcon : undefined;
-
-    const currentDataStr = await env.CLOUDNAV_KV.get('app_data');
-    let currentData: { links: LinkItem[]; categories: Category[] } = {
-      links: [],
-      categories: [],
-    };
-
-    if (currentDataStr) {
-      const parsed = JSON.parse(currentDataStr) as Partial<{
-        links: LinkItem[];
-        categories: Category[];
-      }>;
-      currentData = {
-        links: Array.isArray(parsed.links) ? parsed.links : [],
-        categories: Array.isArray(parsed.categories) ? parsed.categories : [],
-      };
-    }
-
-    // 确定目标分类
-    let targetCatId = '';
-    let targetCatName = '';
-
-    if (typeof newLinkData.categoryId === 'string' && newLinkData.categoryId) {
-      const explicitCat = currentData.categories.find(
-        (c) => c.id === newLinkData.categoryId
-      );
-      if (explicitCat) {
-        targetCatId = explicitCat.id;
-        targetCatName = explicitCat.name;
-      }
-    }
-
-    if (!targetCatId) {
-      if (currentData.categories.length > 0) {
-        const keywords = ['收集', '未分类', 'inbox', 'temp', 'later'];
-        const match = currentData.categories.find((c) =>
-          keywords.some((k) => c.name.toLowerCase().includes(k))
-        );
-
-        if (match) {
-          targetCatId = match.id;
-          targetCatName = match.name;
-        } else {
-          const common = currentData.categories.find((c) => c.id === 'common');
-          if (common) {
-            targetCatId = 'common';
-            targetCatName = common.name;
-          } else {
-            targetCatId = currentData.categories[0].id;
-            targetCatName = currentData.categories[0].name;
-          }
-        }
-      } else {
-        targetCatId = 'common';
-        targetCatName = '默认';
-      }
-    }
-
-    const categoryLinks = currentData.links.filter(
-      (l) => !l.pinned && l.categoryId === targetCatId
-    );
-    const maxOrder =
-      categoryLinks.length > 0
-        ? Math.max(...categoryLinks.map((l) => (typeof l.order === 'number' ? l.order : 0)))
-        : -1;
-
-    const now = Date.now();
     const newLink: LinkItem = {
       id: generateId(),
-      title: rawTitle,
-      url: normalizedUrl,
-      description:
-        typeof newLinkData.description === 'string' ? newLinkData.description.trim() : '',
+      title,
+      url,
+      description: typeof body.description === 'string' ? body.description.trim() : '',
       categoryId: targetCatId,
-      createdAt: now,
+      createdAt: Date.now(),
       order: maxOrder + 1,
-      pinned: newLinkData.pinned === true,
-      icon: safeIcon,
+      pinned: body.pinned === true,
+      icon,
     };
 
-    currentData.links = [...currentData.links, newLink];
-    await env.CLOUDNAV_KV.put('app_data', JSON.stringify(currentData));
-
-    return jsonResponse(
-      {
-        success: true,
-        link: newLink,
-        categoryName: targetCatName,
-      },
-      request,
-      METHODS
-    );
+    await env.CLOUDNAV_KV.put('app_data', JSON.stringify({ links: [...links, newLink], categories }));
+    return jsonResponse({ success: true, link: newLink, categoryName: target?.name || '默认' }, request, METHODS);
   } catch (err) {
     console.error('POST /api/link error:', err);
     return jsonResponse({ error: 'Failed to save link' }, request, METHODS, 500);

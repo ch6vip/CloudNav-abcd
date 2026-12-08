@@ -1,15 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Search,
-  Plus,
-  Moon,
-  Sun,
-  Menu,
-  Cloud,
-  Settings,
-  LogOut,
-  ExternalLink,
-  X,
+  Check, Cloud, ExternalLink, LogOut, Menu, Moon, Plus, Search, Settings, Sun, X,
 } from 'lucide-react';
 import { ExternalSearchSource, SearchMode, SiteSettings } from '../types';
 import { FALLBACK_SEARCH_ICON_DATA_URL } from '../shared/constants';
@@ -36,327 +27,229 @@ interface HeaderProps {
   onOpenSidebar: () => void;
 }
 
-const getSourceIconUrl = (source: ExternalSearchSource): string => {
-  const host = getSafeHostname(source.url.replaceAll('{query}', 'test'));
-  if (!host) return FALLBACK_SEARCH_ICON_DATA_URL;
-  return buildFaviconUrl(host);
+const sourceFavicon = (s: ExternalSearchSource) => {
+  const host = getSafeHostname(s.url.replaceAll('{query}', 'test'));
+  return host ? buildFaviconUrl(host) : FALLBACK_SEARCH_ICON_DATA_URL;
 };
 
 const Header: React.FC<HeaderProps> = React.memo(
   ({
-    searchMode,
-    searchQuery,
-    onSearchQueryChange,
-    onSearchModeChange,
-    externalSearchSources,
-    selectedSearchSource,
-    onSelectSearchSource,
-    onExecuteExternalSearch,
-    onOpenSearchConfig,
-    cardStyle,
-    onViewModeChange,
-    darkMode,
-    onToggleTheme,
-    isAuthenticated,
-    onOpenLogin,
-    onLogout,
-    onOpenAddLink,
-    onOpenSidebar,
+    searchMode, searchQuery, onSearchQueryChange, onSearchModeChange,
+    externalSearchSources, selectedSearchSource, onSelectSearchSource,
+    onExecuteExternalSearch, onOpenSearchConfig, cardStyle, onViewModeChange,
+    darkMode, onToggleTheme, isAuthenticated, onOpenLogin, onLogout, onOpenAddLink, onOpenSidebar,
   }) => {
-    const [isMobileSearchOpen, setIsMobileSearchOpen] = useState(false);
-    const [showSearchSourcePopup, setShowSearchSourcePopup] = useState(false);
-    const [hoveredSearchSource, setHoveredSearchSource] =
-      useState<ExternalSearchSource | null>(null);
-    const [isIconHovered, setIsIconHovered] = useState(false);
-    const [isPopupHovered, setIsPopupHovered] = useState(false);
-    const hideTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const [mobileSearch, setMobileSearch] = useState(false);
+    const [popupOpen, setPopupOpen] = useState(false);
+    const [hoveredSource, setHoveredSource] = useState<ExternalSearchSource | null>(null);
+    const inputRef = useRef<HTMLInputElement>(null);
+    const searchWrapRef = useRef<HTMLDivElement>(null);
+
+    // 全局 Ctrl/Cmd + K 快速聚焦搜索框
+    useEffect(() => {
+      const onKey = (e: KeyboardEvent) => {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+          e.preventDefault();
+          setMobileSearch(true);
+          requestAnimationFrame(() => inputRef.current?.focus());
+        }
+      };
+      window.addEventListener('keydown', onKey);
+      return () => window.removeEventListener('keydown', onKey);
+    }, []);
 
     useEffect(() => {
-      if (isIconHovered || isPopupHovered) {
-        if (hideTimeoutRef.current) {
-          clearTimeout(hideTimeoutRef.current);
-          hideTimeoutRef.current = null;
-        }
-        setShowSearchSourcePopup(true);
-      } else {
-        if (hideTimeoutRef.current) clearTimeout(hideTimeoutRef.current);
-        hideTimeoutRef.current = setTimeout(() => {
-          setShowSearchSourcePopup(false);
-          setHoveredSearchSource(null);
-        }, 120);
-      }
-      return () => {
-        if (hideTimeoutRef.current) clearTimeout(hideTimeoutRef.current);
-      };
-    }, [isIconHovered, isPopupHovered]);
+      if (!popupOpen) return;
+      const onDown = (e: MouseEvent) =>
+        searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node) && setPopupOpen(false);
+      document.addEventListener('mousedown', onDown);
+      return () => document.removeEventListener('mousedown', onDown);
+    }, [popupOpen]);
 
-    const activeSource = hoveredSearchSource || selectedSearchSource;
+    const activeSource = hoveredSource || selectedSearchSource;
     const enabledSources = externalSearchSources.filter((s) => s.enabled);
 
     return (
-      <header className="h-16 px-4 lg:px-8 flex items-center justify-between bg-white/80 dark:bg-slate-800/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-700 sticky top-0 z-10 shrink-0">
-        <div className="flex items-center gap-3 flex-1 min-w-0">
-          <button
-            type="button"
-            onClick={onOpenSidebar}
-            className="lg:hidden p-2 -ml-2 text-slate-600 dark:text-slate-300"
-            aria-label="打开菜单"
-          >
-            <Menu size={24} />
+      <header className="h-16 px-4 lg:px-8 flex items-center justify-between gap-3 glass-surface border-x-0 border-t-0 sticky top-0 z-20 shrink-0">
+        <div className="flex items-center gap-2.5 flex-1 min-w-0">
+          <button type="button" onClick={onOpenSidebar} className="lg:hidden btn-ghost p-2 -ml-1.5 rounded-xl" aria-label="打开菜单">
+            <Menu size={22} />
           </button>
-
-          <div className="flex items-center gap-3 flex-1 min-w-0">
-            <button
-              type="button"
-              onClick={() => setIsMobileSearchOpen((v) => !v)}
-              className="sm:hidden p-2 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-full transition-colors"
-              title="搜索"
-              aria-label="切换搜索框"
-            >
-              <Search size={20} />
-            </button>
-
-            <div
-              className={`${
-                isMobileSearchOpen ? 'flex' : 'hidden'
-              } md:flex items-center gap-1.5 flex-shrink-0`}
-            >
-              <div className="flex items-center bg-slate-100 dark:bg-slate-700 rounded-full p-1">
-                <button
-                  type="button"
-                  onClick={() => onSearchModeChange('internal')}
-                  className={`px-2.5 sm:px-3 py-1 text-xs font-medium rounded-full transition-all flex items-center justify-center min-h-[24px] ${
-                    searchMode === 'internal'
-                      ? 'bg-white dark:bg-slate-600 text-blue-600 dark:text-blue-400 shadow-sm'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-800 dark:hover:text-slate-100'
-                  }`}
-                  title="站内搜索"
-                >
-                  站内
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSearchModeChange('external')}
-                  className={`px-2.5 sm:px-3 py-1 text-xs font-medium rounded-full transition-all flex items-center justify-center min-h-[24px] ${
-                    searchMode === 'external'
-                      ? 'bg-white dark:bg-slate-600 text-blue-600 dark:text-blue-400 shadow-sm'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-800 dark:hover:text-slate-100'
-                  }`}
-                  title="站外搜索"
-                >
-                  站外
-                </button>
-              </div>
-
-              {searchMode === 'external' && (
-                <button
-                  type="button"
-                  onClick={onOpenSearchConfig}
-                  className="p-1.5 text-slate-400 hover:text-blue-500 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-full transition-colors"
-                  title="管理搜索源"
-                  aria-label="管理搜索源"
-                >
-                  <Settings size={14} />
-                </button>
-              )}
-            </div>
-
-            <div
-              className={`relative w-full max-w-lg ${
-                isMobileSearchOpen ? 'block' : 'hidden'
-              } sm:block`}
-            >
-              {searchMode === 'external' && showSearchSourcePopup && enabledSources.length > 0 && (
-                <div
-                  className="absolute left-0 top-full mt-2 w-full bg-white dark:bg-slate-800 rounded-lg shadow-lg border border-slate-200 dark:border-slate-700 p-3 z-50"
-                  onMouseEnter={() => setIsPopupHovered(true)}
-                  onMouseLeave={() => setIsPopupHovered(false)}
-                >
-                  <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-                    {enabledSources.map((source) => (
-                      <button
-                        key={source.id}
-                        type="button"
-                        onClick={() => {
-                          onSelectSearchSource(source);
-                          setShowSearchSourcePopup(false);
-                          setHoveredSearchSource(null);
-                        }}
-                        onMouseEnter={() => setHoveredSearchSource(source)}
-                        onMouseLeave={() => setHoveredSearchSource(null)}
-                        className={`px-2 py-2 text-sm rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 flex items-center gap-1.5 justify-center ${
-                          selectedSearchSource?.id === source.id
-                            ? 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 font-medium'
-                            : ''
-                        }`}
-                      >
-                        <img
-                          src={getSourceIconUrl(source)}
-                          alt={source.name}
-                          loading="lazy"
-                          className="w-4 h-4 shrink-0"
-                          onError={(e) => {
-                            (e.currentTarget as HTMLImageElement).src =
-                              FALLBACK_SEARCH_ICON_DATA_URL;
-                          }}
-                        />
-                        <span className="truncate">{source.name}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <button
-                type="button"
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 cursor-pointer flex items-center justify-center"
-                onMouseEnter={() => searchMode === 'external' && setIsIconHovered(true)}
-                onMouseLeave={() => setIsIconHovered(false)}
-                onClick={() => {
-                  if (searchMode === 'external') {
-                    setShowSearchSourcePopup((v) => !v);
-                  }
-                }}
-                aria-label="切换搜索引擎"
-              >
-                {searchMode === 'internal' ? (
-                  <Search size={16} />
-                ) : activeSource ? (
-                  <img
-                    src={getSourceIconUrl(activeSource)}
-                    alt={activeSource.name}
-                    className="w-4 h-4"
-                    onError={(e) => {
-                      (e.currentTarget as HTMLImageElement).src = FALLBACK_SEARCH_ICON_DATA_URL;
-                    }}
-                  />
-                ) : (
-                  <Search size={16} />
-                )}
-              </button>
-
-              <input
-                type="text"
-                placeholder={
-                  searchMode === 'internal'
-                    ? '搜索站内书签...'
-                    : selectedSearchSource
-                      ? `在 ${selectedSearchSource.name} 搜索...`
-                      : '搜索站外内容...'
-                }
-                value={searchQuery}
-                onChange={(e) => onSearchQueryChange(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && searchMode === 'external') {
-                    onExecuteExternalSearch();
-                  }
-                }}
-                className="w-full pl-9 pr-16 py-2 rounded-full bg-slate-100 dark:bg-slate-700/50 border-none text-sm focus:ring-2 focus:ring-blue-500 dark:text-white placeholder-slate-400 outline-none transition-all"
-                style={{ fontSize: '16px' }}
-                inputMode="search"
-                enterKeyHint="search"
-              />
-
-              {searchMode === 'external' && searchQuery.trim() && (
-                <button
-                  type="button"
-                  onClick={onExecuteExternalSearch}
-                  className="absolute right-9 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-blue-500"
-                  title="执行站外搜索"
-                  aria-label="执行站外搜索"
-                >
-                  <ExternalLink size={14} />
-                </button>
-              )}
-
-              {searchQuery.trim() && (
-                <button
-                  type="button"
-                  onClick={() => onSearchQueryChange('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center rounded-full bg-slate-200 dark:bg-slate-600 text-slate-500 dark:text-slate-300 hover:bg-red-100 dark:hover:bg-red-900/30 hover:text-red-500 dark:hover:text-red-400 transition-all"
-                  title="清空搜索"
-                  aria-label="清空搜索"
-                >
-                  <X size={12} strokeWidth={2.5} />
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <div
-            className={`${
-              isMobileSearchOpen ? 'hidden' : 'flex'
-            } lg:flex items-center bg-slate-100 dark:bg-slate-700 rounded-full p-1`}
-          >
-            <button
-              type="button"
-              onClick={() => onViewModeChange('simple')}
-              className={`px-3 py-1 text-xs font-medium rounded-full transition-all ${
-                cardStyle === 'simple'
-                  ? 'bg-white dark:bg-slate-600 text-blue-600 dark:text-blue-400 shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-800 dark:hover:text-slate-100'
-              }`}
-              title="简约版视图"
-            >
-              简约
-            </button>
-            <button
-              type="button"
-              onClick={() => onViewModeChange('detailed')}
-              className={`px-3 py-1 text-xs font-medium rounded-full transition-all ${
-                cardStyle === 'detailed'
-                  ? 'bg-white dark:bg-slate-600 text-blue-600 dark:text-blue-400 shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-800 dark:hover:text-slate-100'
-              }`}
-              title="详情版视图"
-            >
-              详情
-            </button>
-          </div>
 
           <button
             type="button"
-            onClick={onToggleTheme}
-            className={`${
-              isMobileSearchOpen ? 'hidden' : 'flex'
-            } lg:flex p-2 rounded-full text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700`}
-            aria-label="切换深浅色主题"
-            title={darkMode ? '切换浅色模式' : '切换深色模式'}
+            onClick={() => setMobileSearch((v) => !v)}
+            className="sm:hidden btn-ghost p-2 rounded-xl"
+            title="搜索"
+            aria-label="切换搜索框"
           >
-            {darkMode ? <Sun size={18} /> : <Moon size={18} />}
+            <Search size={19} />
           </button>
 
-          <div className={`${isMobileSearchOpen ? 'hidden' : 'flex'}`}>
-            {!isAuthenticated ? (
-              <button
-                type="button"
-                onClick={onOpenLogin}
-                className="flex items-center gap-2 bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 px-3 py-1.5 rounded-full text-xs font-medium transition-colors"
-              >
-                <Cloud size={14} /> <span className="hidden sm:inline">登录</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={onLogout}
-                className="flex items-center gap-2 bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 px-3 py-1.5 rounded-full text-xs font-medium transition-colors"
-              >
-                <LogOut size={14} /> <span className="hidden sm:inline">退出</span>
+          <div className={`${mobileSearch ? 'flex' : 'hidden'} md:flex items-center gap-1.5 shrink-0`}>
+            <div className="seg-track">
+              {(['internal', 'external'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => onSearchModeChange(m)}
+                  className={`seg-item ${searchMode === m ? 'seg-active' : ''}`}
+                  title={m === 'internal' ? '站内搜索' : '站外搜索'}
+                >
+                  {m === 'internal' ? '站内' : '站外'}
+                </button>
+              ))}
+            </div>
+            {searchMode === 'external' && (
+              <button type="button" onClick={onOpenSearchConfig} className="btn-ghost p-1.5 rounded-full" title="管理搜索源" aria-label="管理搜索源">
+                <Settings size={14} />
               </button>
             )}
           </div>
 
-          <div className={`${isMobileSearchOpen ? 'hidden' : 'flex'}`}>
-            <button
-              type="button"
-              onClick={onOpenAddLink}
-              className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-3 py-2 rounded-full text-sm font-medium shadow-lg shadow-blue-500/30 transition-colors"
-            >
-              <Plus size={16} /> <span className="hidden sm:inline">添加</span>
-            </button>
+          {/* Spotlight 命令式搜索栏 */}
+          <div ref={searchWrapRef} className={`relative w-full max-w-lg ${mobileSearch ? 'block' : 'hidden'} sm:block`}>
+            <div className="relative flex items-center rounded-full bg-slate-100/90 dark:bg-white/[0.06] border border-slate-200/80 dark:border-white/[0.08] focus-within:bg-white dark:focus-within:bg-slate-800/90 focus-within:border-blue-500/60 focus-within:ring-4 focus-within:ring-blue-500/15 transition-all">
+              <button
+                type="button"
+                onClick={() => searchMode === 'external' && setPopupOpen((v) => !v)}
+                className="pl-3.5 pr-2 py-2 text-slate-400 hover:text-blue-500 flex items-center justify-center shrink-0"
+                aria-label="切换搜索引擎"
+                title={searchMode === 'external' ? '点击切换搜索引擎' : '站内搜索'}
+              >
+                {searchMode === 'internal' || !activeSource ? (
+                  <Search size={16} />
+                ) : (
+                  <img
+                    src={sourceFavicon(activeSource)}
+                    alt={activeSource.name}
+                    className="w-4 h-4 rounded-sm"
+                    onError={(e) => { (e.currentTarget as HTMLImageElement).src = FALLBACK_SEARCH_ICON_DATA_URL; }}
+                  />
+                )}
+              </button>
+
+              <input
+                ref={inputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => onSearchQueryChange(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && searchMode === 'external' && onExecuteExternalSearch()}
+                placeholder={
+                  searchMode === 'internal'
+                    ? '搜索站内书签...'
+                    : selectedSearchSource ? `在 ${selectedSearchSource.name} 搜索...` : '搜索站外内容...'
+                }
+                className="w-full py-2 pr-16 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none"
+                style={{ fontSize: '15px' }}
+                inputMode="search"
+                enterKeyHint="search"
+              />
+
+              <div className="absolute right-2 flex items-center gap-1">
+                {!searchQuery && (
+                  <kbd className="hidden md:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono text-slate-400 bg-white/80 dark:bg-white/[0.07] border border-slate-200/80 dark:border-white/10 rounded-md">
+                    ⌘K
+                  </kbd>
+                )}
+                {searchMode === 'external' && searchQuery.trim() && (
+                  <button type="button" onClick={onExecuteExternalSearch} className="btn-ghost p-1 rounded-full" title="执行站外搜索" aria-label="执行站外搜索">
+                    <ExternalLink size={14} />
+                  </button>
+                )}
+                {searchQuery.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => onSearchQueryChange('')}
+                    className="w-5 h-5 rounded-full bg-slate-200/90 dark:bg-white/10 text-slate-500 hover:bg-rose-500 hover:text-white flex items-center justify-center transition-colors"
+                    title="清空搜索"
+                    aria-label="清空搜索"
+                  >
+                    <X size={11} strokeWidth={2.5} />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {searchMode === 'external' && popupOpen && enabledSources.length > 0 && (
+              <div className="absolute left-0 top-full mt-2 w-full glass-popover rounded-2xl p-2.5 z-50 animate-[scaleIn_120ms_ease-out]">
+                <div className="flex items-center justify-between px-1.5 pb-2 mb-2 border-b border-slate-200/70 dark:border-white/[0.08]">
+                  <span className="text-[11px] font-medium text-slate-400">选择搜索引擎</span>
+                  <button
+                    type="button"
+                    onClick={() => { setPopupOpen(false); onOpenSearchConfig(); }}
+                    className="text-[11px] text-blue-500 hover:underline flex items-center gap-1"
+                  >
+                    <Settings size={11} /> 管理
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
+                  {enabledSources.map((s) => {
+                    const active = selectedSearchSource?.id === s.id;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => { onSelectSearchSource(s); setPopupOpen(false); setHoveredSource(null); }}
+                        onMouseEnter={() => setHoveredSource(s)}
+                        onMouseLeave={() => setHoveredSource(null)}
+                        className={`px-2 py-2 rounded-xl text-xs flex items-center justify-center gap-1.5 transition-all ${
+                          active
+                            ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300 font-semibold ring-1 ring-blue-500/30'
+                            : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.08]'
+                        }`}
+                      >
+                        <img
+                          src={sourceFavicon(s)}
+                          alt={s.name}
+                          loading="lazy"
+                          className="w-3.5 h-3.5 shrink-0"
+                          onError={(e) => { (e.currentTarget as HTMLImageElement).src = FALLBACK_SEARCH_ICON_DATA_URL; }}
+                        />
+                        <span className="truncate">{s.name}</span>
+                        {active && <Check size={11} className="shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
+        </div>
+
+        {/* 右侧控制组 */}
+        <div className={`${mobileSearch ? 'hidden' : 'flex'} lg:flex items-center gap-2 shrink-0`}>
+          <div className="seg-track">
+            {([['simple', '简约'], ['detailed', '详情']] as const).map(([style, label]) => (
+              <button
+                key={style}
+                type="button"
+                onClick={() => onViewModeChange(style)}
+                className={`seg-item ${cardStyle === style ? 'seg-active' : ''}`}
+                title={`${label}版视图`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <button type="button" onClick={onToggleTheme} className="btn-ghost p-2 rounded-full" aria-label="切换深浅色主题" title={darkMode ? '切换浅色模式' : '切换深色模式'}>
+            {darkMode ? <Sun size={18} /> : <Moon size={18} />}
+          </button>
+
+          {!isAuthenticated ? (
+            <button type="button" onClick={onOpenLogin} className="btn-secondary rounded-full px-3 py-1.5 text-xs">
+              <Cloud size={14} /> <span className="hidden sm:inline">登录</span>
+            </button>
+          ) : (
+            <button type="button" onClick={onLogout} className="btn-secondary rounded-full px-3 py-1.5 text-xs">
+              <LogOut size={14} /> <span className="hidden sm:inline">退出</span>
+            </button>
+          )}
+
+          <button type="button" onClick={onOpenAddLink} className="btn-primary rounded-full px-3.5 py-1.5 text-xs sm:text-sm">
+            <Plus size={16} /> <span className="hidden sm:inline">添加</span>
+          </button>
         </div>
       </header>
     );
@@ -364,5 +257,4 @@ const Header: React.FC<HeaderProps> = React.memo(
 );
 
 Header.displayName = 'Header';
-
 export default Header;

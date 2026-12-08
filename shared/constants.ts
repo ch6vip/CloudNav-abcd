@@ -1,6 +1,6 @@
-import { ExternalSearchSource, SiteSettings, AIConfig } from '../types';
+import { AIConfig, ExternalSearchSource, SiteSettings } from '../types';
 
-export const APP_VERSION = 'v1.8.3';
+export const APP_VERSION = 'v2.0';
 export const GITHUB_REPO_URL = 'https://github.com/aabacada/CloudNav-abcd';
 
 export const STORAGE_KEYS = {
@@ -10,7 +10,6 @@ export const STORAGE_KEYS = {
   WEBDAV_CONFIG: 'cloudnav_webdav_config',
   AI_CONFIG: 'cloudnav_ai_config',
   SITE_SETTINGS: 'cloudnav_site_settings',
-  SEARCH_CONFIG: 'cloudnav_search_config',
   THEME: 'theme',
 } as const;
 
@@ -29,90 +28,29 @@ export const DEFAULT_AI_CONFIG: AIConfig = {
   model: 'gemini-2.5-flash',
 };
 
+const DEFAULT_ENGINE_ROWS: Array<[string, string, string, string]> = [
+  ['bing', '必应', 'https://www.bing.com/search?q={query}', 'Search'],
+  ['google', 'Google', 'https://www.google.com/search?q={query}', 'Search'],
+  ['baidu', '百度', 'https://www.baidu.com/s?wd={query}', 'Globe'],
+  ['sogou', '搜狗', 'https://www.sogou.com/web?query={query}', 'Globe'],
+  ['yandex', 'Yandex', 'https://yandex.com/search/?text={query}', 'Globe'],
+  ['github', 'GitHub', 'https://github.com/search?q={query}', 'Github'],
+  ['linuxdo', 'Linux.do', 'https://linux.do/search?q={query}', 'Terminal'],
+  ['bilibili', 'B站', 'https://search.bilibili.com/all?keyword={query}', 'Play'],
+  ['youtube', 'YouTube', 'https://www.youtube.com/results?search_query={query}', 'Video'],
+  ['wikipedia', '维基', 'https://zh.wikipedia.org/wiki/Special:Search?search={query}', 'BookOpen'],
+];
+
 export const createDefaultSearchSources = (): ExternalSearchSource[] => {
   const now = Date.now();
-  return [
-    {
-      id: 'bing',
-      name: '必应',
-      url: 'https://www.bing.com/search?q={query}',
-      icon: 'Search',
-      enabled: true,
-      createdAt: now,
-    },
-    {
-      id: 'google',
-      name: 'Google',
-      url: 'https://www.google.com/search?q={query}',
-      icon: 'Search',
-      enabled: true,
-      createdAt: now,
-    },
-    {
-      id: 'baidu',
-      name: '百度',
-      url: 'https://www.baidu.com/s?wd={query}',
-      icon: 'Globe',
-      enabled: true,
-      createdAt: now,
-    },
-    {
-      id: 'sogou',
-      name: '搜狗',
-      url: 'https://www.sogou.com/web?query={query}',
-      icon: 'Globe',
-      enabled: true,
-      createdAt: now,
-    },
-    {
-      id: 'yandex',
-      name: 'Yandex',
-      url: 'https://yandex.com/search/?text={query}',
-      icon: 'Globe',
-      enabled: true,
-      createdAt: now,
-    },
-    {
-      id: 'github',
-      name: 'GitHub',
-      url: 'https://github.com/search?q={query}',
-      icon: 'Github',
-      enabled: true,
-      createdAt: now,
-    },
-    {
-      id: 'linuxdo',
-      name: 'Linux.do',
-      url: 'https://linux.do/search?q={query}',
-      icon: 'Terminal',
-      enabled: true,
-      createdAt: now,
-    },
-    {
-      id: 'bilibili',
-      name: 'B站',
-      url: 'https://search.bilibili.com/all?keyword={query}',
-      icon: 'Play',
-      enabled: true,
-      createdAt: now,
-    },
-    {
-      id: 'youtube',
-      name: 'YouTube',
-      url: 'https://www.youtube.com/results?search_query={query}',
-      icon: 'Video',
-      enabled: true,
-      createdAt: now,
-    },
-    {
-      id: 'wikipedia',
-      name: '维基',
-      url: 'https://zh.wikipedia.org/wiki/Special:Search?search={query}',
-      icon: 'BookOpen',
-      enabled: true,
-      createdAt: now,
-    },
-  ];
+  return DEFAULT_ENGINE_ROWS.map(([id, name, url, icon]) => ({
+    id,
+    name,
+    url,
+    icon,
+    enabled: true,
+    createdAt: now,
+  }));
 };
 
 export const FALLBACK_SEARCH_ICON_DATA_URL =

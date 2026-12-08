@@ -1,34 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import {
-  X,
-  Cloud,
-  Download,
-  Upload,
-  CheckCircle2,
-  AlertCircle,
-  Save,
-  ShieldAlert,
-} from 'lucide-react';
-import {
-  AIConfig,
-  BackupPayload,
-  Category,
-  LinkItem,
-  SearchConfig,
-  SiteSettings,
-  WebDavConfig,
-} from '../types';
-import {
-  checkWebDavConnection,
-  downloadBackup,
-  uploadBackup,
-  uploadBackupWithTimestamp,
-} from '../services/webDavService';
-import {
-  downloadHtmlFile,
-  downloadTextFile,
-  generateBookmarkHtml,
-} from '../services/exportService';
+import { AlertCircle, CheckCircle2, Cloud, Download, Save, ShieldAlert, Upload } from 'lucide-react';
+import { AIConfig, BackupPayload, Category, LinkItem, SearchConfig, SiteSettings, WebDavConfig } from '../types';
+import { checkWebDavConnection, downloadBackup, uploadBackup, uploadBackupWithTimestamp } from '../services/webDavService';
+import { downloadHtmlFile, downloadTextFile, generateBookmarkHtml } from '../services/exportService';
+import { Modal } from './ui';
 
 interface BackupModalProps {
   isOpen: boolean;
@@ -39,424 +14,164 @@ interface BackupModalProps {
   webDavConfig: WebDavConfig;
   onSaveWebDavConfig: (config: WebDavConfig) => void;
   searchConfig: SearchConfig;
-  onRestoreSearchConfig: (searchConfig: SearchConfig) => void;
+  onRestoreSearchConfig: (cfg: SearchConfig) => void;
   aiConfig: AIConfig;
-  onRestoreAIConfig: (aiConfig: AIConfig) => void;
+  onRestoreAIConfig: (cfg: AIConfig) => void;
   siteSettings: SiteSettings;
   onRestoreSiteSettings: (settings: SiteSettings) => void;
 }
 
 const BackupModal: React.FC<BackupModalProps> = ({
-  isOpen,
-  onClose,
-  links,
-  categories,
-  onRestore,
-  webDavConfig,
-  onSaveWebDavConfig,
-  searchConfig,
-  onRestoreSearchConfig,
-  aiConfig,
-  onRestoreAIConfig,
-  siteSettings,
-  onRestoreSiteSettings,
+  isOpen, onClose, links, categories, onRestore, webDavConfig, onSaveWebDavConfig,
+  searchConfig, onRestoreSearchConfig, aiConfig, onRestoreAIConfig, siteSettings, onRestoreSiteSettings,
 }) => {
-  const [config, setConfig] = useState<WebDavConfig>(webDavConfig);
-  const [isTesting, setIsTesting] = useState(false);
-  const [testResult, setTestResult] = useState<'success' | 'fail' | null>(null);
-  const [testError, setTestError] = useState('');
-  const [syncStatus, setSyncStatus] = useState<
-    'idle' | 'uploading' | 'downloading' | 'success' | 'error'
-  >('idle');
-  const [statusMsg, setStatusMsg] = useState('');
-  const [includeAISecrets, setIncludeAISecrets] = useState(false);
-  const [confirmingRestore, setConfirmingRestore] = useState(false);
+  const [config, setConfig] = useState(webDavConfig);
+  const [testing, setTesting] = useState(false);
+  const [testState, setTestState] = useState<{ ok: boolean; msg?: string } | null>(null);
+  const [sync, setSync] = useState<{ state: 'idle' | 'busy' | 'ok' | 'err'; msg: string }>({ state: 'idle', msg: '' });
+  const [includeAI, setIncludeAI] = useState(false);
+  const [confirmRestore, setConfirmRestore] = useState(false);
 
   useEffect(() => {
-    if (isOpen) {
-      setConfig(webDavConfig);
-      setTestResult(null);
-      setTestError('');
-      setSyncStatus('idle');
-      setStatusMsg('');
-      setConfirmingRestore(false);
-    }
+    if (isOpen) { setConfig(webDavConfig); setTestState(null); setSync({ state: 'idle', msg: '' }); setConfirmRestore(false); }
   }, [isOpen, webDavConfig]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
+  const payload = (): BackupPayload => ({ links, categories, searchConfig, siteSettings, ...(includeAI ? { aiConfig } : {}) });
 
-  const buildBackupPayload = (): BackupPayload => ({
-    links,
-    categories,
-    searchConfig,
-    siteSettings,
-    ...(includeAISecrets ? { aiConfig } : {}),
-  });
-
-  const handleTestConnection = async () => {
-    setIsTesting(true);
-    setTestResult(null);
-    setTestError('');
-    const result = await checkWebDavConnection(config);
-    setTestResult(result.success ? 'success' : 'fail');
-    if (!result.success) {
-      setTestError(result.error || '连接失败');
-    }
-    setIsTesting(false);
+  const testConn = async () => {
+    setTesting(true); setTestState(null);
+    const r = await checkWebDavConnection(config);
+    setTestState({ ok: r.success, msg: r.error });
+    setTesting(false);
   };
 
-  const handleSaveConfig = () => {
-    onSaveWebDavConfig(config);
-    if (config.enabled) {
-      handleTestConnection();
-    }
-  };
-
-  const isBusy = syncStatus === 'uploading' || syncStatus === 'downloading';
-
-  const handleBackupToCloud = async () => {
-    if (isBusy) return;
-    setSyncStatus('uploading');
-    setStatusMsg('正在上传...');
-    const result = await uploadBackup(config, buildBackupPayload());
-    if (result.success) {
-      setSyncStatus('success');
-      setStatusMsg('备份成功！');
+  const runSync = async (action: 'upload' | 'timestamp' | 'restore') => {
+    if (sync.state === 'busy') return;
+    setConfirmRestore(false);
+    setSync({ state: 'busy', msg: action === 'restore' ? '正在下载...' : '正在上传...' });
+    if (action === 'upload') {
+      const r = await uploadBackup(config, payload());
+      setSync(r.success ? { state: 'ok', msg: '备份成功！' } : { state: 'err', msg: r.error || '上传失败' });
+    } else if (action === 'timestamp') {
+      const r = await uploadBackupWithTimestamp(config, payload());
+      setSync(r.success ? { state: 'ok', msg: `备份成功: ${r.filename}` } : { state: 'err', msg: r.error || '上传失败' });
     } else {
-      setSyncStatus('error');
-      setStatusMsg(result.error || '上传失败，请检查配置或网络。');
+      const r = await downloadBackup(config);
+      if (r.data) {
+        onRestore(r.data.links, r.data.categories);
+        if (r.data.searchConfig) onRestoreSearchConfig(r.data.searchConfig);
+        if (r.data.siteSettings) onRestoreSiteSettings(r.data.siteSettings);
+        if (r.data.aiConfig) onRestoreAIConfig(r.data.aiConfig);
+        setSync({ state: 'ok', msg: '恢复成功！' });
+      } else {
+        setSync({ state: 'err', msg: r.error || '下载失败或格式错误' });
+      }
     }
   };
-
-  const handleBackupToCloudWithTimestamp = async () => {
-    if (isBusy) return;
-    setSyncStatus('uploading');
-    setStatusMsg('正在上传...');
-    const result = await uploadBackupWithTimestamp(config, buildBackupPayload());
-    if (result.success) {
-      setSyncStatus('success');
-      setStatusMsg(`备份成功！文件名: ${result.filename}`);
-    } else {
-      setSyncStatus('error');
-      setStatusMsg(result.error || '上传失败，请检查配置或网络。');
-    }
-  };
-
-  const executeRestoreFromCloud = async () => {
-    if (isBusy) return;
-    setConfirmingRestore(false);
-    setSyncStatus('downloading');
-    setStatusMsg('正在下载...');
-    const { data, error } = await downloadBackup(config);
-
-    if (data) {
-      onRestore(data.links, data.categories);
-      if (data.searchConfig) {
-        onRestoreSearchConfig(data.searchConfig);
-      }
-      if (data.siteSettings) {
-        onRestoreSiteSettings(data.siteSettings);
-      }
-      if (data.aiConfig) {
-        onRestoreAIConfig(data.aiConfig);
-      }
-      setSyncStatus('success');
-      setStatusMsg('恢复成功！');
-    } else {
-      setSyncStatus('error');
-      setStatusMsg(error || '下载失败或文件格式错误。');
-    }
-  };
-
-  const handleExportHtml = () => {
-    const html = generateBookmarkHtml(links, categories);
-    const dateStr = new Date().toISOString().split('T')[0];
-    downloadHtmlFile(html, `bookmarks_${dateStr}.html`);
-  };
-
-  const handleExportJson = () => {
-    const json = JSON.stringify(buildBackupPayload(), null, 2);
-    downloadTextFile(json, 'cloudnav_backup.json', 'application/json;charset=utf-8');
-  };
-
-  if (!isOpen) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-    >
-      <div
-        className="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden border border-slate-200 dark:border-slate-700 max-h-[90vh] flex flex-col"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex justify-between items-center p-4 border-b border-slate-200 dark:border-slate-700">
-          <h3 className="text-lg font-semibold dark:text-white flex items-center gap-2">
-            <Cloud className="text-blue-500" /> 备份与恢复
-          </h3>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-full transition-colors"
-            aria-label="关闭"
-          >
-            <X className="w-5 h-5 dark:text-slate-400" />
-          </button>
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
-          <section className="space-y-4">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <h4 className="font-medium text-slate-800 dark:text-slate-200">
-                WebDAV 设置 (OpenDrive{' '}
-                <a
-                  href="https://www.opendrive.com/login"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-blue-500 hover:text-blue-600 underline"
-                >
-                  登录
-                </a>
-                、
-                <a
-                  href="https://www.opendrive.com/signup"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-blue-500 hover:text-blue-600 underline"
-                >
-                  注册
-                </a>{' '}
-                /{' '}
-                <a
-                  href="https://infini-cloud.net/en/modules/mypage/usage/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-blue-500 hover:text-blue-600 underline"
-                >
-                  InfiniCloud
-                </a>
-                等)
-              </h4>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={config.enabled}
-                  onChange={(e) => setConfig({ ...config, enabled: e.target.checked })}
-                  className="rounded text-blue-600 focus:ring-blue-500"
-                />
-                <span className="text-sm text-slate-600 dark:text-slate-400">启用 WebDAV</span>
-              </label>
-            </div>
-
-            <div
-              className={`space-y-3 transition-opacity ${
-                !config.enabled ? 'opacity-50 pointer-events-none' : ''
-              }`}
-            >
-              <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">
-                  服务器地址 (仅支持 HTTPS 公网地址)
-                </label>
-                <input
-                  type="url"
-                  value={config.url}
-                  onChange={(e) => setConfig({ ...config, url: e.target.value })}
-                  placeholder="https://webdav.opendrive.com/"
-                  className="w-full p-2 text-sm rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-500 mb-1">用户名</label>
-                  <input
-                    type="text"
-                    value={config.username}
-                    onChange={(e) => setConfig({ ...config, username: e.target.value })}
-                    className="w-full p-2 text-sm rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-500 mb-1">应用密码</label>
-                  <input
-                    type="password"
-                    value={config.password}
-                    onChange={(e) => setConfig({ ...config, password: e.target.value })}
-                    className="w-full p-2 text-sm rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3 pt-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={handleTestConnection}
-                  disabled={isTesting}
-                  className="px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 rounded-md transition-colors"
-                >
-                  {isTesting ? '连接中...' : '测试连接'}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSaveConfig}
-                  className="px-3 py-1.5 text-xs font-medium bg-blue-600 text-white hover:bg-blue-700 rounded-md transition-colors flex items-center gap-1"
-                >
-                  <Save size={12} /> 保存配置
-                </button>
-                {testResult === 'success' && (
-                  <span className="text-xs text-green-500 flex items-center gap-1">
-                    <CheckCircle2 size={12} /> 连接成功
-                  </span>
-                )}
-                {testResult === 'fail' && (
-                  <span className="text-xs text-red-500 flex items-center gap-1">
-                    <AlertCircle size={12} /> {testError || '连接失败'}
-                  </span>
-                )}
-              </div>
-            </div>
-          </section>
-
-          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/50">
-            <label className="flex items-center gap-2 text-xs text-amber-800 dark:text-amber-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={includeAISecrets}
-                onChange={(e) => setIncludeAISecrets(e.target.checked)}
-                className="rounded text-amber-600"
-              />
-              <ShieldAlert size={14} className="shrink-0" />
-              <span>在 WebDAV 与 JSON 备份中包含明文 AI API Key（默认不导出以防密钥泄露）</span>
+    <Modal isOpen={isOpen} onClose={onClose} title="备份与恢复" icon={<Cloud size={18} className="text-blue-500" />} maxWidth="max-w-2xl">
+      <div className="p-5 space-y-5">
+        <section className="space-y-3">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <h4 className="text-sm font-semibold dark:text-white">
+              WebDAV 设置（<a href="https://www.opendrive.com/login" target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline">OpenDrive</a> / <a href="https://infini-cloud.net/en/modules/mypage/usage/" target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline">InfiniCloud</a> 等）
+            </h4>
+            <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+              <input type="checkbox" checked={config.enabled} onChange={(e) => setConfig({ ...config, enabled: e.target.checked })} className="rounded text-blue-600" />
+              启用 WebDAV
             </label>
           </div>
 
-          <hr className="border-slate-200 dark:border-slate-700" />
-
-          <section className="space-y-4">
-            <h4 className="font-medium text-slate-800 dark:text-slate-200">云端同步操作</h4>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <button
-                type="button"
-                onClick={handleBackupToCloud}
-                disabled={!config.enabled || isBusy}
-                className="flex flex-col items-center justify-center p-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-all disabled:opacity-50 disabled:cursor-not-allowed group"
-              >
-                <Upload className="w-8 h-8 text-blue-500 mb-2 group-hover:-translate-y-1 transition-transform" />
-                <span className="text-sm font-medium dark:text-white">上传备份</span>
-                <span className="text-xs text-slate-500 mt-1">覆盖云端数据</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setConfirmingRestore(true)}
-                disabled={!config.enabled || isBusy}
-                className="flex flex-col items-center justify-center p-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-all disabled:opacity-50 disabled:cursor-not-allowed group"
-              >
-                <Download className="w-8 h-8 text-purple-500 mb-2 group-hover:-translate-y-1 transition-transform" />
-                <span className="text-sm font-medium dark:text-white">从 WebDAV 恢复</span>
-                <span className="text-xs text-slate-500 mt-1">覆盖当前数据</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleBackupToCloudWithTimestamp}
-                disabled={!config.enabled || isBusy}
-                className="flex flex-col items-center justify-center p-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-all disabled:opacity-50 disabled:cursor-not-allowed group"
-              >
-                <Upload className="w-8 h-8 text-green-500 mb-2 group-hover:-translate-y-1 transition-transform" />
-                <span className="text-sm font-medium dark:text-white">双重备份</span>
-                <span className="text-xs text-slate-500 mt-1">带时间戳快照</span>
-              </button>
+          <div className={`space-y-3 transition-opacity ${!config.enabled ? 'opacity-45 pointer-events-none' : ''}`}>
+            <input type="url" value={config.url} onChange={(e) => setConfig({ ...config, url: e.target.value })} placeholder="HTTPS 服务器地址，如 https://webdav.opendrive.com/" className="field-input" />
+            <div className="grid sm:grid-cols-2 gap-3">
+              <input type="text" value={config.username} onChange={(e) => setConfig({ ...config, username: e.target.value })} placeholder="用户名" className="field-input" />
+              <input type="password" value={config.password} onChange={(e) => setConfig({ ...config, password: e.target.value })} placeholder="应用密码" className="field-input" />
             </div>
-
-            {confirmingRestore && (
-              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 flex items-center justify-between gap-3">
-                <span className="text-xs text-amber-800 dark:text-amber-200">
-                  确定从 WebDAV 恢复吗？当前书签和分类将被云端备份覆盖。
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <button type="button" onClick={testConn} disabled={testing} className="btn-secondary px-3 py-1.5 text-xs">{testing ? '连接中...' : '测试连接'}</button>
+              <button type="button" onClick={() => { onSaveWebDavConfig(config); if (config.enabled) void testConn(); }} className="btn-primary px-3 py-1.5 text-xs"><Save size={12} /> 保存配置</button>
+              {testState && (
+                <span className={`text-xs flex items-center gap-1 ${testState.ok ? 'text-emerald-500' : 'text-rose-500'}`}>
+                  {testState.ok ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />} {testState.ok ? '连接成功' : testState.msg || '连接失败'}
                 </span>
-                <div className="flex gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setConfirmingRestore(false)}
-                    className="px-2.5 py-1 text-xs rounded-md bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600"
-                  >
-                    取消
-                  </button>
-                  <button
-                    type="button"
-                    onClick={executeRestoreFromCloud}
-                    className="px-2.5 py-1 text-xs rounded-md bg-purple-600 hover:bg-purple-700 text-white font-medium"
-                  >
-                    确认恢复
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {syncStatus !== 'idle' && (
-              <div
-                className={`text-sm text-center p-2 rounded ${
-                  syncStatus === 'success'
-                    ? 'bg-green-50 text-green-600 dark:bg-green-900/20'
-                    : syncStatus === 'error'
-                      ? 'bg-red-50 text-red-600 dark:bg-red-900/20'
-                      : 'bg-blue-50 text-blue-600 dark:bg-blue-900/20'
-                }`}
-              >
-                {statusMsg}
-              </div>
-            )}
-          </section>
-
-          <hr className="border-slate-200 dark:border-slate-700" />
-
-          <section className="space-y-4">
-            <h4 className="font-medium text-slate-800 dark:text-slate-200">本地导出</h4>
-            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-700/30 flex items-center justify-between gap-3">
-              <div>
-                <h5 className="text-sm font-medium dark:text-slate-200">导出 HTML 书签文件</h5>
-                <p className="text-xs text-slate-500 mt-1">
-                  兼容 Chrome, Edge, Firefox 导入格式，完整保留两级目录结构
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={handleExportHtml}
-                className="px-4 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 hover:border-blue-500 text-slate-700 dark:text-slate-200 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 shrink-0"
-              >
-                <Download size={16} /> 导出 HTML
-              </button>
+              )}
             </div>
+          </div>
+        </section>
 
-            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-700/30 flex items-center justify-between gap-3">
-              <div>
-                <h5 className="text-sm font-medium dark:text-slate-200">
-                  导出 cloudnav_backup.json 文件
-                </h5>
-                <p className="text-xs text-slate-500 mt-1">
-                  与 WebDAV 备份格式一致，便于数据迁移
-                </p>
-              </div>
+        <label className="flex items-center gap-2 p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-800 dark:text-amber-200 cursor-pointer">
+          <input type="checkbox" checked={includeAI} onChange={(e) => setIncludeAI(e.target.checked)} className="rounded text-amber-600" />
+          <ShieldAlert size={14} className="shrink-0" />
+          <span>备份/导出中包含明文 AI API Key（默认不导出以防密钥泄露）</span>
+        </label>
+
+        <section className="space-y-3">
+          <div className="grid sm:grid-cols-3 gap-3">
+            {[
+              { label: '上传备份', sub: '覆盖云端数据', icon: Upload, color: 'text-blue-500', onClick: () => runSync('upload') },
+              { label: '从 WebDAV 恢复', sub: '覆盖当前数据', icon: Download, color: 'text-violet-500', onClick: () => setConfirmRestore(true) },
+              { label: '时间戳快照', sub: '保留历史版本', icon: Upload, color: 'text-emerald-500', onClick: () => runSync('timestamp') },
+            ].map((b) => (
               <button
+                key={b.label}
                 type="button"
-                onClick={handleExportJson}
-                className="px-4 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 hover:border-blue-500 text-slate-700 dark:text-slate-200 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 shrink-0"
+                disabled={!config.enabled || sync.state === 'busy'}
+                onClick={b.onClick}
+                className="flex flex-col items-center p-4 rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/60 dark:bg-white/[0.03] hover:border-blue-400/60 transition-all disabled:opacity-45"
               >
-                <Download size={16} /> 导出 JSON
+                <b.icon size={24} className={`${b.color} mb-2`} />
+                <span className="text-sm font-medium dark:text-white">{b.label}</span>
+                <span className="text-[11px] text-slate-400 mt-0.5">{b.sub}</span>
               </button>
+            ))}
+          </div>
+
+          {confirmRestore && (
+            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-3">
+              <span className="text-xs text-amber-800 dark:text-amber-200">确认用云端备份覆盖当前书签和分类？</span>
+              <div className="flex gap-2 shrink-0">
+                <button type="button" onClick={() => setConfirmRestore(false)} className="btn-secondary px-2.5 py-1 text-xs">取消</button>
+                <button type="button" onClick={() => runSync('restore')} className="btn-primary px-2.5 py-1 text-xs">确认恢复</button>
+              </div>
             </div>
-          </section>
-        </div>
+          )}
+
+          {sync.state !== 'idle' && (
+            <div className={`text-xs text-center p-2.5 rounded-xl font-medium ${sync.state === 'ok' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : sync.state === 'err' ? 'bg-rose-500/10 text-rose-500' : 'bg-blue-500/10 text-blue-500'}`}>
+              {sync.msg}
+            </div>
+          )}
+        </section>
+
+        <section className="grid sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200/70 dark:border-white/[0.08]">
+          <button
+            type="button"
+            onClick={() => downloadHtmlFile(generateBookmarkHtml(links, categories), `bookmarks_${new Date().toISOString().split('T')[0]}.html`)}
+            className="flex items-center justify-between p-3.5 rounded-xl bg-slate-50/80 dark:bg-white/[0.04] border border-slate-200/70 dark:border-white/[0.07] hover:border-blue-400 transition-all text-left"
+          >
+            <div>
+              <div className="text-sm font-medium dark:text-white">导出 HTML 书签</div>
+              <div className="text-[11px] text-slate-400">兼容主流浏览器，保留两级目录</div>
+            </div>
+            <Download size={16} className="text-blue-500 shrink-0" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => downloadTextFile(JSON.stringify(payload(), null, 2), 'cloudnav_backup.json', 'application/json;charset=utf-8')}
+            className="flex items-center justify-between p-3.5 rounded-xl bg-slate-50/80 dark:bg-white/[0.04] border border-slate-200/70 dark:border-white/[0.07] hover:border-blue-400 transition-all text-left"
+          >
+            <div>
+              <div className="text-sm font-medium dark:text-white">导出 JSON 备份</div>
+              <div className="text-[11px] text-slate-400">与 WebDAV 格式一致，方便迁移</div>
+            </div>
+            <Download size={16} className="text-emerald-500 shrink-0" />
+          </button>
+        </section>
       </div>
-    </div>
+    </Modal>
   );
 };
 

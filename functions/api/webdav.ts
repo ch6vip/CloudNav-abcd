@@ -9,138 +9,80 @@ import {
 } from '../../shared/serverAuth';
 
 const METHODS = 'POST, OPTIONS';
-const WEBDAV_TIMEOUT_MS = 15_000;
 
-export const onRequestOptions = async (context: { request: Request }) => {
-  return new Response(null, {
-    status: 204,
-    headers: buildCorsHeaders(context.request, METHODS),
-  });
-};
+export const onRequestOptions = async ({ request }: { request: Request }) =>
+  new Response(null, { status: 204, headers: buildCorsHeaders(request, METHODS) });
 
-export const onRequestPost = async (context: { request: Request; env: CloudNavEnv }) => {
-  const { request, env } = context;
-
-  // 强制鉴权，防止成为开放式匿名 SSRF 代理
-  if (!env.PASSWORD) {
-    return jsonResponse(
-      { error: 'Server misconfigured: PASSWORD not set' },
-      request,
-      METHODS,
-      500
-    );
-  }
-
-  const auth = await authenticateRequest(request, env);
-  if (!auth.authenticated) {
-    return jsonResponse({ error: 'Unauthorized' }, request, METHODS, 401);
-  }
+export const onRequestPost = async ({ request, env }: { request: Request; env: CloudNavEnv }) => {
+  if (!env.PASSWORD) return jsonResponse({ error: 'Server misconfigured: PASSWORD not set' }, request, METHODS, 500);
+  if (!(await authenticateRequest(request, env)).authenticated) return jsonResponse({ error: 'Unauthorized' }, request, METHODS, 401);
 
   try {
-    const body = (await request.json()) as {
-      operation?: unknown;
-      config?: { url?: unknown; username?: unknown; password?: unknown };
+    const { operation, config, payload, filename } = (await request.json()) as {
+      operation?: string;
+      config?: { url?: string; username?: string; password?: string };
       payload?: unknown;
-      filename?: unknown;
+      filename?: string;
     };
 
-    const { operation, config, payload, filename } = body;
-
-    if (
-      !config ||
-      typeof config.url !== 'string' ||
-      typeof config.username !== 'string' ||
-      typeof config.password !== 'string' ||
-      !config.url.trim() ||
-      !config.username ||
-      !config.password
-    ) {
+    if (!config?.url?.trim() || !config.username || !config.password) {
       return jsonResponse({ error: 'Missing WebDAV configuration' }, request, METHODS, 400);
     }
 
     const urlCheck = validateExternalProxyUrl(config.url);
-    if (!urlCheck.ok) {
-      return jsonResponse({ error: urlCheck.error }, request, METHODS, 400);
-    }
+    if (!urlCheck.ok) return jsonResponse({ error: urlCheck.error }, request, METHODS, 400);
 
-    const safeFilename = sanitizeBackupFilename(
-      typeof filename === 'string' ? filename : undefined
-    );
-    if (!safeFilename) {
-      return jsonResponse({ error: 'Invalid backup filename' }, request, METHODS, 400);
-    }
+    const safeName = sanitizeBackupFilename(filename);
+    if (!safeName) return jsonResponse({ error: 'Invalid backup filename' }, request, METHODS, 400);
 
-    let baseUrl = urlCheck.url.toString();
-    if (!baseUrl.endsWith('/')) baseUrl += '/';
-    const fileUrl = `${baseUrl}${safeFilename}`;
-
-    const authHeader = encodeBasicAuth(config.username, config.password);
+    const baseUrl = urlCheck.url.toString().replace(/\/?$/, '/');
     const headers: Record<string, string> = {
-      Authorization: authHeader,
-      'User-Agent': 'CloudNav/1.8',
+      Authorization: encodeBasicAuth(config.username, config.password),
+      'User-Agent': 'CloudNav/2.0',
     };
 
     let fetchUrl = baseUrl;
     let method = 'PROPFIND';
-    let requestBody: string | undefined;
+    let body: string | undefined;
 
     if (operation === 'check') {
-      fetchUrl = baseUrl;
-      method = 'PROPFIND';
       headers['Depth'] = '0';
     } else if (operation === 'upload') {
-      fetchUrl = fileUrl;
+      fetchUrl = `${baseUrl}${safeName}`;
       method = 'PUT';
       headers['Content-Type'] = 'application/json';
-      requestBody = JSON.stringify(payload);
+      body = JSON.stringify(payload);
     } else if (operation === 'download') {
-      fetchUrl = fileUrl;
+      fetchUrl = `${baseUrl}${safeName}`;
       method = 'GET';
     } else {
       return jsonResponse({ error: 'Invalid operation' }, request, METHODS, 400);
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), WEBDAV_TIMEOUT_MS);
-
-    let response: Response;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15_000);
+    let res: Response;
     try {
-      response = await fetch(fetchUrl, {
-        method,
-        headers,
-        body: requestBody,
-        redirect: 'error',
-        signal: controller.signal,
-      });
+      res = await fetch(fetchUrl, { method, headers, body, redirect: 'error', signal: ctrl.signal });
     } finally {
       clearTimeout(timer);
     }
 
     if (operation === 'download') {
-      if (!response.ok) {
-        if (response.status === 404) {
-          return jsonResponse({ error: 'Backup file not found' }, request, METHODS, 404);
-        }
+      if (!res.ok) {
         return jsonResponse(
-          { error: `WebDAV Error: ${response.status}` },
+          { error: res.status === 404 ? 'Backup file not found' : `WebDAV Error: ${res.status}` },
           request,
           METHODS,
-          response.status >= 400 && response.status < 600 ? response.status : 502
+          res.status >= 400 && res.status < 600 ? res.status : 502
         );
       }
-      const data = await response.json();
-      return jsonResponse(data, request, METHODS);
+      return jsonResponse(await res.json(), request, METHODS);
     }
 
-    const success = response.ok || response.status === 207;
-    return jsonResponse({ success, status: response.status }, request, METHODS);
+    return jsonResponse({ success: res.ok || res.status === 207, status: res.status }, request, METHODS);
   } catch (err) {
-    const isTimeout = err instanceof Error && err.name === 'AbortError';
-    return jsonResponse(
-      { error: isTimeout ? 'WebDAV 请求超时' : 'WebDAV 请求失败' },
-      request,
-      METHODS,
-      isTimeout ? 504 : 502
-    );
+    const timeout = err instanceof Error && err.name === 'AbortError';
+    return jsonResponse({ error: timeout ? 'WebDAV 请求超时' : 'WebDAV 请求失败' }, request, METHODS, timeout ? 504 : 502);
   }
 };
